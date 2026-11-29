@@ -512,6 +512,141 @@ public sealed class StoreCatalogService(
                 cancellationToken);
     }
 
+    public async Task<StoreCheckoutOutcome> CheckoutGamesAsync(
+        Guid userId,
+        IReadOnlyList<string> gameSlugs,
+        string? paymentMethod,
+        CancellationToken cancellationToken)
+    {
+        var normalizedSlugs = gameSlugs
+            .Where(slug => !string.IsNullOrWhiteSpace(slug))
+            .Select(slug => slug.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(20)
+            .ToArray();
+
+        if (normalizedSlugs.Length == 0)
+        {
+            return new StoreCheckoutOutcome(
+                StoreCheckoutStatus.EmptySelection,
+                ErrorMessage: "Selecione ao menos um jogo para concluir o pedido.");
+        }
+
+        var games = await dbContext.Games
+            .AsNoTracking()
+            .Where(entry => normalizedSlugs.Contains(entry.Slug) && entry.Status == GameStatus.Published)
+            .Select(entry => new
+            {
+                entry.Id,
+                entry.Slug,
+                entry.Name,
+                entry.PriceCents,
+                entry.DiscountPercent
+            })
+            .ToListAsync(cancellationToken);
+
+        if (games.Count != normalizedSlugs.Length)
+        {
+            return new StoreCheckoutOutcome(
+                StoreCheckoutStatus.GameNotFound,
+                ErrorMessage: "Um ou mais jogos selecionados não foram encontrados no catálogo publicado.");
+        }
+
+        var gameIds = games.Select(game => game.Id).ToArray();
+        var existingOwnedIds = (await dbContext.GameEntitlements
+                .AsNoTracking()
+                .Where(entry => entry.UserId == userId && gameIds.Contains(entry.GameId))
+                .Select(entry => entry.GameId)
+                .ToListAsync(cancellationToken))
+            .ToHashSet();
+
+        var totalCents = 0;
+        foreach (var game in games)
+        {
+            if (existingOwnedIds.Contains(game.Id))
+            {
+                continue;
+            }
+
+            var effectivePriceCents = game.DiscountPercent > 0
+                ? (int)Math.Round(game.PriceCents * (100 - Math.Clamp(game.DiscountPercent, 0, 100)) / 100.0)
+                : game.PriceCents;
+
+            totalCents += Math.Max(0, effectivePriceCents);
+        }
+
+        if (totalCents > 0)
+        {
+            return new StoreCheckoutOutcome(
+                StoreCheckoutStatus.PaymentRequired,
+                ErrorMessage:
+                $"O valor total é R$ {totalCents / 100.0:0.00}. Itens pagos aguardam a integração do gateway de pagamentos; jogos gratuitos (R$ 0,00) são liberados sem exigir saldo.");
+        }
+
+        var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
+        var newlyGranted = 0;
+        var newlyGrantedGameIds = new List<Guid>();
+
+        foreach (var game in games)
+        {
+            if (existingOwnedIds.Contains(game.Id))
+            {
+                continue;
+            }
+
+            newlyGranted++;
+            newlyGrantedGameIds.Add(game.Id);
+            dbContext.GameEntitlements.Add(new GameEntitlement
+            {
+                UserId = userId,
+                GameId = game.Id,
+                GrantType = "StoreFree",
+                GrantedAtUtc = nowUtc
+            });
+
+            dbContext.UserNotifications.Add(new UserNotification
+            {
+                UserId = userId,
+                Type = NotificationType.System,
+                Title = "Jogo liberado na Biblioteca",
+                Body = $"{game.Name} (R$ 0,00) foi adicionado à sua conta ON FIRE e está pronto para jogar.",
+                ActionPath = "/biblioteca",
+                CreatedAtUtc = nowUtc
+            });
+        }
+
+        if (newlyGranted > 0)
+        {
+            await dbContext.WishlistItems
+                .Where(entry => entry.UserId == userId && newlyGrantedGameIds.Contains(entry.GameId))
+                .ExecuteDeleteAsync(cancellationToken);
+
+            await PlatformAchievementTracker.TryIncrementAsync(
+                dbContext,
+                userId,
+                "ONFIRE_COLLECTOR",
+                newlyGranted,
+                nowUtc,
+                cancellationToken);
+
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        var acquiredSlugs = games.Select(game => game.Slug).ToArray();
+        var message = newlyGranted > 0
+            ? "Compra gratuita (R$ 0,00) confirmada! O jogo já está liberado na sua Biblioteca."
+            : "Os jogos selecionados já estão liberados na sua Biblioteca.";
+
+        return new StoreCheckoutOutcome(
+            StoreCheckoutStatus.Succeeded,
+            new StoreCheckoutResultResponse(
+                Succeeded: true,
+                PaymentSkipped: true,
+                TotalCents: 0,
+                AcquiredSlugs: acquiredSlugs,
+                Message: message));
+    }
+
     private async Task<IReadOnlyList<StoreGameCardResponse>> BuildGameCardsAsync(
         IReadOnlyList<Game> games,
         Guid? viewerUserId,

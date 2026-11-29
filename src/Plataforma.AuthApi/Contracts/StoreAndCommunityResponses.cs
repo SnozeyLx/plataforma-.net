@@ -133,3 +133,20 @@ public sealed record NotificationResponse(
 public sealed record NotificationFeedResponse(
     int UnreadCount,
     IReadOnlyList<NotificationResponse> Items);
+
+/// <summary>
+/// Checkout request containing one or more store game slugs.
+/// </summary>
+public sealed record StoreCheckoutRequest(
+    IReadOnlyList<string> GameSlugs,
+    string? PaymentMethod = null);
+
+/// <summary>
+/// Result returned after store checkout or free game acquisition.
+/// </summary>
+public sealed record StoreCheckoutResultResponse(
+    bool Succeeded,
+    bool PaymentSkipped,
+    int TotalCents,
+    IReadOnlyList<string> AcquiredSlugs,
+    string Message);

@@ -30,6 +30,24 @@ public static class StoreAndSocialFeatureEndpoints
             .Produces<StoreGameDetailResponse>()
             .Produces(StatusCodes.Status404NotFound);
 
+        storeGroup.MapPost("/games/{slug}/acquire", AcquireFreeGameAsync)
+            .WithName("AcquireFreeStoreGame")
+            .WithSummary("Acquire a R$ 0,00 published game immediately without requiring wallet balance or payment gateway")
+            .RequireAuthorization()
+            .Produces<StoreCheckoutResultResponse>()
+            .Produces(StatusCodes.Status402PaymentRequired)
+            .Produces(StatusCodes.Status404NotFound);
+
+        storeGroup.MapPost("/checkout", CheckoutAsync)
+            .WithName("CheckoutStoreGames")
+            .WithSummary("Complete checkout for R$ 0,00 orders without requiring payment balance, granting entitlements cleanly")
+            .RequireAuthorization()
+            .Accepts<StoreCheckoutRequest>("application/json")
+            .Produces<StoreCheckoutResultResponse>()
+            .Produces(StatusCodes.Status402PaymentRequired)
+            .Produces(StatusCodes.Status404NotFound)
+            .ProducesValidationProblem();
+
         var studiosGroup = endpoints.MapGroup("/api/studios")
             .WithTags("Studios")
             .RequireRateLimiting("standard");
@@ -319,6 +337,71 @@ public static class StoreAndSocialFeatureEndpoints
         var count = await storeService.MarkAllNotificationsReadAsync(userId.Value, cancellationToken);
         return TypedResults.Ok(new MarkNotificationsReadResponse(count));
     }
+
+    private static async Task<IResult> AcquireFreeGameAsync(
+        string slug,
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        var outcome = await storeService.CheckoutGamesAsync(userId.Value, [slug], "free", cancellationToken);
+        return MapCheckoutOutcome(outcome);
+    }
+
+    private static async Task<IResult> CheckoutAsync(
+        StoreCheckoutRequest? request,
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        if (request?.GameSlugs is null || request.GameSlugs.Count == 0)
+        {
+            return TypedResults.ValidationProblem(new Dictionary<string, string[]>
+            {
+                ["gameSlugs"] = ["Informe ao menos um jogo para concluir o pedido."]
+            });
+        }
+
+        var outcome = await storeService.CheckoutGamesAsync(
+            userId.Value,
+            request.GameSlugs,
+            request.PaymentMethod,
+            cancellationToken);
+        return MapCheckoutOutcome(outcome);
+    }
+
+    private static IResult MapCheckoutOutcome(StoreCheckoutOutcome outcome) =>
+        outcome.Status switch
+        {
+            StoreCheckoutStatus.Succeeded when outcome.Result is not null =>
+                TypedResults.Ok(outcome.Result),
+            StoreCheckoutStatus.EmptySelection =>
+                TypedResults.ValidationProblem(new Dictionary<string, string[]>
+                {
+                    ["gameSlugs"] = [outcome.ErrorMessage ?? "Selecione ao menos um jogo."]
+                }),
+            StoreCheckoutStatus.GameNotFound =>
+                TypedResults.Problem(
+                    detail: outcome.ErrorMessage ?? "Jogo não encontrado no catálogo.",
+                    statusCode: StatusCodes.Status404NotFound),
+            StoreCheckoutStatus.PaymentRequired =>
+                TypedResults.Problem(
+                    detail: outcome.ErrorMessage ?? "Pagamento necessário para concluir a compra.",
+                    statusCode: StatusCodes.Status402PaymentRequired),
+            _ => TypedResults.Problem(statusCode: StatusCodes.Status500InternalServerError)
+        };
 
     private static Guid? TryGetUserId(ClaimsPrincipal principal) =>
         Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var userId)

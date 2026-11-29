@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePlatform } from "@/components/platform-provider";
+import { tryOpenGameInLauncher } from "@/lib/launcher-protocol";
 import { apiFetch } from "@/lib/platform-api";
 import type { StoreGameDetail } from "@/lib/platform-types";
 import { formatPriceCents, toFallbackGameDetail } from "@/lib/store-catalog";
@@ -24,7 +25,16 @@ export default function GameDetailPage() {
 }
 
 function GameDetailClient({ slug }: { slug: string }) {
-  const { user, wishlist, addToCart, toggleWishlist, openModal, pushToast } = usePlatform();
+  const {
+    user,
+    wishlist,
+    addToCart,
+    toggleWishlist,
+    openModal,
+    pushToast,
+    refreshNotifications,
+    refreshWishlist,
+  } = usePlatform();
 
   const [detail, setDetail] = useState<StoreGameDetail | null>(() => toFallbackGameDetail(slug));
   const [loading, setLoading] = useState(true);
@@ -37,6 +47,8 @@ function GameDetailClient({ slug }: { slug: string }) {
   const [webGlError, setWebGlError] = useState("");
   const [launchingWebGl, setLaunchingWebGl] = useState(false);
   const [downloadingPc, setDownloadingPc] = useState(false);
+  const [acquiringFree, setAcquiringFree] = useState(false);
+  const [launcherFallbackVisible, setLauncherFallbackVisible] = useState(false);
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -110,6 +122,44 @@ function GameDetailClient({ slug }: { slug: string }) {
 
   const isWishlisted = detail.isWishlisted || wishlist.some((w) => w.slug === detail.slug);
   const canLaunchWebGl = detail.isOwned && detail.supportsWebGl;
+  const effectivePriceCents =
+    detail.discountPercent > 0
+      ? Math.round(detail.priceCents * (1 - detail.discountPercent / 100))
+      : detail.priceCents;
+  const isFreeGame = effectivePriceCents <= 0;
+
+  async function handleAcquireFreeGame() {
+    if (!detail || !user) return;
+    setAcquiringFree(true);
+    try {
+      const result = await apiFetch<{ succeeded: boolean; message: string }>(
+        "/api/platform/store/checkout",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            gameSlugs: [detail.slug],
+            paymentMethod: "free",
+          }),
+        },
+      );
+      setDetail((cur) => (cur ? { ...cur, isOwned: true, isWishlisted: false } : cur));
+      void refreshNotifications();
+      void refreshWishlist();
+      pushToast({
+        title: "Jogo liberado na Biblioteca!",
+        body: result.message || `${detail.title} (R$ 0,00) está pronto para jogar.`,
+        tone: "success",
+      });
+    } catch (err) {
+      pushToast({
+        title: "Não foi possível adquirir o jogo",
+        body: err instanceof Error ? err.message : undefined,
+        tone: "error",
+      });
+    } finally {
+      setAcquiringFree(false);
+    }
+  }
 
   async function handleOpenWebGl() {
     if (!detail || !canLaunchWebGl) return;
@@ -132,6 +182,19 @@ function GameDetailClient({ slug }: { slug: string }) {
     } finally {
       setLaunchingWebGl(false);
     }
+  }
+
+  function handlePlayInLauncher() {
+    if (!detail) return;
+    setLauncherFallbackVisible(false);
+    pushToast({
+      title: "Abrindo ON FIRE Launcher…",
+      body: `Solicitando abertura de ${detail.title} no aplicativo Desktop.`,
+      tone: "info",
+    });
+    tryOpenGameInLauncher(detail.slug, () => {
+      setLauncherFallbackVisible(true);
+    });
   }
 
   async function handleDownloadWindows() {
@@ -396,14 +459,42 @@ function GameDetailClient({ slug }: { slug: string }) {
                     ✓ Jogo liberado na sua Biblioteca
                   </span>
                   {detail.supportsWindows && (
-                    <button
-                      type="button"
-                      disabled={downloadingPc}
-                      onClick={() => void handleDownloadWindows()}
-                      className="w-full rounded-xl bg-sky-400 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-sky-300"
-                    >
-                      {downloadingPc ? "Preparando link…" : "Baixar para PC (Windows)"}
-                    </button>
+                    <div className="space-y-2.5">
+                      <button
+                        type="button"
+                        onClick={handlePlayInLauncher}
+                        className="w-full rounded-xl bg-sky-400 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-sky-300"
+                      >
+                        ▶ Jogar no PC (Abrir Launcher)
+                      </button>
+                      {launcherFallbackVisible && (
+                        <div className="space-y-2 rounded-xl border border-amber-500/40 bg-[#0D1321] p-3 text-[11px] text-slate-300">
+                          <p className="font-semibold text-amber-300">
+                            O Launcher não respondeu automaticamente?
+                          </p>
+                          <p>
+                            Se você ainda não tem o ON FIRE Launcher instalado, baixe agora ou use o
+                            download direto:
+                          </p>
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            <Link
+                              href="/launcher"
+                              className="rounded-lg bg-orange-500 px-3 py-1.5 font-extrabold text-slate-950 hover:bg-orange-400"
+                            >
+                              Baixar ON FIRE Launcher
+                            </Link>
+                            <button
+                              type="button"
+                              disabled={downloadingPc}
+                              onClick={() => void handleDownloadWindows()}
+                              className="rounded-lg border border-slate-700 px-3 py-1.5 font-bold text-slate-200 hover:border-sky-400"
+                            >
+                              {downloadingPc ? "Gerando link…" : "Download direto (.zip)"}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               ) : (
@@ -414,6 +505,18 @@ function GameDetailClient({ slug }: { slug: string }) {
                       {formatPriceCents(detail.priceCents, detail.discountPercent)}
                     </b>
                   </div>
+                  {isFreeGame && (
+                    <button
+                      type="button"
+                      disabled={acquiringFree}
+                      onClick={() => void handleAcquireFreeGame()}
+                      className="w-full rounded-xl bg-orange-500 py-3 text-xs font-extrabold text-slate-950 hover:bg-orange-400 disabled:opacity-60"
+                    >
+                      {acquiringFree
+                        ? "Liberando jogo…"
+                        : "Adquirir Gratuitamente (R$ 0,00)"}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() =>
@@ -426,7 +529,11 @@ function GameDetailClient({ slug }: { slug: string }) {
                         subtitle: detail.supportsWebGl ? "Inclui WebGL + PC" : "Build Digital",
                       })
                     }
-                    className="w-full rounded-xl bg-sky-400 py-3 text-xs font-extrabold text-slate-950 hover:bg-sky-300"
+                    className={
+                      isFreeGame
+                        ? "w-full rounded-xl border border-slate-700 bg-[#111827] py-2.5 text-xs font-bold text-slate-200 hover:border-sky-400"
+                        : "w-full rounded-xl bg-sky-400 py-3 text-xs font-extrabold text-slate-950 hover:bg-sky-300"
+                    }
                   >
                     + Adicionar ao Carrinho
                   </button>

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { usePlatform } from "@/components/platform-provider";
+import { tryOpenGameInLauncher } from "@/lib/launcher-protocol";
 import { apiFetch } from "@/lib/platform-api";
 import type { GameLibraryItem } from "@/lib/platform-types";
 
@@ -14,6 +15,7 @@ export default function LibraryPage() {
   const [items, setItems] = useState<GameLibraryItem[]>([]);
   const [loadedForUserId, setLoadedForUserId] = useState<string | null>(null);
   const [isDownloadingPaused, setIsDownloadingPaused] = useState(false);
+  const [launcherNeededSlug, setLauncherNeededSlug] = useState<string | null>(null);
 
   const loading = Boolean(user && loadedForUserId !== user.userId);
 
@@ -57,6 +59,18 @@ export default function LibraryPage() {
         tone: "error",
       });
     }
+  }
+
+  function handleOpenInLauncher(slug: string, title: string) {
+    setLauncherNeededSlug(null);
+    pushToast({
+      title: "Abrindo ON FIRE Launcher…",
+      body: `Tentando iniciar ${title} pelo Launcher Desktop.`,
+      tone: "info",
+    });
+    tryOpenGameInLauncher(slug, () => {
+      setLauncherNeededSlug(slug);
+    });
   }
 
   async function handleDownloadWindows(slug: string) {
@@ -235,13 +249,33 @@ export default function LibraryPage() {
                 {item.windowsBuildAvailable && (
                   <button
                     type="button"
-                    onClick={() => void handleDownloadWindows(item.slug)}
-                    className="rounded-xl border border-slate-700 bg-[#162033] px-3 py-2 text-xs font-bold text-sky-300"
+                    onClick={() => handleOpenInLauncher(item.slug, item.title)}
+                    className="rounded-xl border border-slate-700 bg-[#162033] px-3 py-2 text-xs font-bold text-sky-300 hover:border-sky-400"
                   >
-                    Baixar PC
+                    Abrir no Launcher
                   </button>
                 )}
               </div>
+              {launcherNeededSlug === item.slug && (
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-[#0D1321] p-2.5 text-[11px] text-slate-300">
+                  <span>Não abriu? Instale o Launcher ou baixe direto:</span>
+                  <div className="flex gap-2">
+                    <Link
+                      href="/launcher"
+                      className="rounded-lg bg-orange-500 px-2.5 py-1 font-extrabold text-slate-950"
+                    >
+                      Baixar Launcher
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadWindows(item.slug)}
+                      className="rounded-lg border border-slate-700 px-2.5 py-1 font-bold text-slate-200"
+                    >
+                      .zip direto
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           ))}
         </div>

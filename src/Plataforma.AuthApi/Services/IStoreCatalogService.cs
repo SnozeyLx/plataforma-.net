@@ -61,4 +61,23 @@ public interface IStoreCatalogService
         CancellationToken cancellationToken);
 
     Task<int> MarkAllNotificationsReadAsync(Guid userId, CancellationToken cancellationToken);
+
+    Task<StoreCheckoutOutcome> CheckoutGamesAsync(
+        Guid userId,
+        IReadOnlyList<string> gameSlugs,
+        string? paymentMethod,
+        CancellationToken cancellationToken);
 }
+
+public enum StoreCheckoutStatus
+{
+    Succeeded,
+    EmptySelection,
+    GameNotFound,
+    PaymentRequired
+}
+
+public sealed record StoreCheckoutOutcome(
+    StoreCheckoutStatus Status,
+    StoreCheckoutResultResponse? Result = null,
+    string? ErrorMessage = null);

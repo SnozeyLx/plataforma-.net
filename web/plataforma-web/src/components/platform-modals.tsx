@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { usePlatform } from "@/components/platform-provider";
 import {
@@ -23,13 +24,17 @@ export function PlatformModals() {
 }
 
 function PlatformModalBody() {
+  const router = useRouter();
   const {
     profile,
     modal,
     cart,
+    clearCart,
     closeModal,
     refreshSession,
     refreshSocialData,
+    refreshNotifications,
+    refreshWishlist,
     setActiveChatFriendId,
     logout,
     pushToast,
@@ -623,83 +628,149 @@ function PlatformModalBody() {
           </div>
         )}
 
-        {/* MODAL 8: CHECKOUT (FASE 2 · API PAGAMENTOS) */}
-        {modal.kind === "checkout" && (
-          <div className="space-y-4">
-            <div className="flex items-start justify-between">
-              <div>
-                <span className="rounded-full border border-amber-600 bg-amber-950/60 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-300">
-                  FASE 2 · API PAGAMENTOS
-                </span>
-                <h3 className="mt-1 font-display text-xl font-extrabold">Finalizar Compra</h3>
-              </div>
-              <button type="button" onClick={closeModal} className="text-slate-400 hover:text-white">
-                ✕
-              </button>
-            </div>
-            <div className="space-y-2 rounded-xl border border-slate-800 bg-[#162033] p-3.5 text-xs">
-              <div className="flex justify-between">
-                <span className="text-slate-300">Itens no carrinho</span>
-                <b>{cart.length}</b>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-300">Total a pagar</span>
-                <b className="font-mono-num text-sm text-emerald-400">
-                  {formatPriceCents(cartTotalCents)}
-                </b>
-              </div>
-            </div>
-            <div className="grid grid-cols-3 gap-2 text-xs font-bold">
-              {(
-                [
-                  { id: "pix", label: "Pix Instantâneo" },
-                  { id: "card", label: "Cartão" },
-                  { id: "wallet", label: "Saldo Carteira" },
-                ] as const
-              ).map((method) => (
-                <button
-                  key={method.id}
-                  type="button"
-                  onClick={() => setPaymentMethod(method.id)}
-                  className={`rounded-xl border py-2.5 ${
-                    paymentMethod === method.id
-                      ? "border-sky-400 bg-sky-400/15 text-sky-300"
-                      : "border-slate-700 bg-[#162033] text-slate-300"
-                  }`}
-                >
-                  {method.label}
+        {/* MODAL 8: CHECKOUT (R$ 0,00 DIRETO SEM SALDO OU GATEWAY FASE 2) */}
+        {modal.kind === "checkout" && (() => {
+          const isFreeCheckout = cart.length > 0 && cartTotalCents <= 0;
+
+          async function handleConfirmCheckout() {
+            if (cart.length === 0) return;
+            setSubmitting(true);
+            setErrorMsg("");
+            try {
+              const result = await apiFetch<{
+                succeeded: boolean;
+                paymentSkipped: boolean;
+                message: string;
+              }>("/api/platform/store/checkout", {
+                method: "POST",
+                body: JSON.stringify({
+                  gameSlugs: cart.map((item) => item.slug),
+                  paymentMethod: isFreeCheckout ? "free" : paymentMethod,
+                }),
+              });
+              clearCart();
+              void refreshNotifications();
+              void refreshWishlist();
+              pushToast({
+                title: "Pedido Concluído!",
+                body: result.message,
+                tone: "success",
+              });
+              closeModal();
+              router.push("/biblioteca");
+            } catch (err) {
+              setErrorMsg(
+                err instanceof Error
+                  ? err.message
+                  : "Não foi possível concluir o pedido no momento.",
+              );
+            } finally {
+              setSubmitting(false);
+            }
+          }
+
+          return (
+            <div className="space-y-4">
+              <div className="flex items-start justify-between">
+                <div>
+                  <span
+                    className={`rounded-full border px-2.5 py-0.5 text-[10px] font-extrabold ${
+                      isFreeCheckout
+                        ? "border-emerald-600 bg-emerald-950/60 text-emerald-300"
+                        : "border-amber-600 bg-amber-950/60 text-amber-300"
+                    }`}
+                  >
+                    {isFreeCheckout
+                      ? "PEDIDO GRATUITO · SEM COBRANÇA"
+                      : "FASE 2 · API PAGAMENTOS"}
+                  </span>
+                  <h3 className="mt-1 font-display text-xl font-extrabold">Finalizar Compra</h3>
+                </div>
+                <button type="button" onClick={closeModal} className="text-slate-400 hover:text-white">
+                  ✕
                 </button>
-              ))}
+              </div>
+              <div className="space-y-2 rounded-xl border border-slate-800 bg-[#162033] p-3.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-slate-300">Itens no carrinho</span>
+                  <b>{cart.length}</b>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-300">Total a pagar</span>
+                  <b className="font-mono-num text-sm text-emerald-400">
+                    {formatPriceCents(cartTotalCents)}
+                  </b>
+                </div>
+              </div>
+
+              {!isFreeCheckout && (
+                <>
+                  <div className="grid grid-cols-3 gap-2 text-xs font-bold">
+                    {(
+                      [
+                        { id: "pix", label: "Pix Instantâneo" },
+                        { id: "card", label: "Cartão" },
+                        { id: "wallet", label: "Saldo Carteira" },
+                      ] as const
+                    ).map((method) => (
+                      <button
+                        key={method.id}
+                        type="button"
+                        onClick={() => setPaymentMethod(method.id)}
+                        className={`rounded-xl border py-2.5 ${
+                          paymentMethod === method.id
+                            ? "border-sky-400 bg-sky-400/15 text-sky-300"
+                            : "border-slate-700 bg-[#162033] text-slate-300"
+                        }`}
+                      >
+                        {method.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Itens pagos aguardam o gateway da Fase 2 ({paymentMethod.toUpperCase()}). Jogos
+                    gratuitos (R$ 0,00) são liberados imediatamente sem exigir saldo.
+                  </p>
+                </>
+              )}
+
+              {isFreeCheckout && (
+                <p className="rounded-xl border border-emerald-700/50 bg-emerald-950/30 p-3 text-[11px] text-emerald-200">
+                  Pedido de <b>R$ 0,00</b>: nenhum saldo ou método de pagamento é exigido. Ao
+                  confirmar, o título é liberado na sua Biblioteca imediatamente.
+                </p>
+              )}
+
+              {errorMsg && (
+                <p className="rounded-xl border border-rose-800 bg-rose-950/50 px-3 py-2 text-xs text-rose-300">
+                  {errorMsg}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={closeModal}
+                  className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-300"
+                >
+                  Voltar
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting || cart.length === 0}
+                  onClick={() => void handleConfirmCheckout()}
+                  className="rounded-xl bg-orange-500 px-5 py-2 text-xs font-extrabold text-slate-950 hover:bg-orange-400 disabled:opacity-50"
+                >
+                  {submitting
+                    ? "Processando…"
+                    : isFreeCheckout
+                      ? "Finalizar Compra Gratuita ✓"
+                      : "Confirmar Pagamento"}
+                </button>
+              </div>
             </div>
-            <p className="text-[11px] text-slate-400">
-              Tela preparada para o gateway da Fase 2: ao integrar a API de pagamentos, o jogo entra
-              automaticamente na sua Biblioteca após confirmação do {paymentMethod.toUpperCase()}.
-            </p>
-            <div className="flex justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={closeModal}
-                className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-300"
-              >
-                Voltar
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  pushToast({
-                    title: "Checkout Fase 2 (Pronto para Gateway)",
-                    body: "Jogos gratuitos como Dash & Crash já podem ser jogados diretamente na Biblioteca.",
-                    tone: "info",
-                  });
-                  closeModal();
-                }}
-                className="rounded-xl bg-orange-500 px-5 py-2 text-xs font-extrabold text-slate-950"
-              >
-                Simular Confirmação
-              </button>
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* MODAL 9: VENDER / ANUNCIAR ITEM NO MERCADO (FASE 2 · SEM "INVESTIR") */}
         {modal.kind === "sell-item" && (

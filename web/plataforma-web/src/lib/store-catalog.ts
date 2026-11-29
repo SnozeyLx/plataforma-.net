@@ -33,17 +33,16 @@ export const games: StoreGame[] = [
     id: "game-dash-and-crash",
     slug: "dash-and-crash",
     title: "Dash & Crash",
-    description: "Corrida e ação cooperativa no jogo de teste da plataforma.",
+    description: "Corrida e ação cooperativa gratuita na plataforma ON FIRE.",
     about:
-      "Dash & Crash está conectado à biblioteca da plataforma. Durante os testes, a API concede a licença sandbox sem cobrança; builds só ficam disponíveis depois de publicados e configurados.",
+      "Dash & Crash é gratuito (R$ 0,00) na ON FIRE. Clique em Adquirir Gratuitamente ou finalize pelo carrinho sem exigir saldo para liberar na sua Biblioteca e jogar via WebGL ou Desktop.",
     price: 0,
     image: "/store/dash-and-crash.svg",
     category: "Corrida",
-    badge: "ACESSO DE TESTE",
+    badge: "GRATUITO",
     developer: "Vertex Lab Studio",
     studioSlug: "vertex-lab",
     availablePlatforms: ["webgl", "pc"],
-    sandboxAccess: true,
   },
   {
     id: "game-circuito-celeste",
@@ -181,7 +180,7 @@ export function toStoreGameCard(game: StoreGame): StoreGameCard {
       logoUrl: null,
       isVerified: game.studioSlug === "vertex-lab",
     },
-    isOwned: Boolean(game.sandboxAccess),
+    isOwned: false,
     isWishlisted: false,
   };
 }

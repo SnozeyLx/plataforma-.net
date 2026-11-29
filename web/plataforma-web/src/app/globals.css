@@ -2,12 +2,18 @@
 
 :root {
   color-scheme: dark;
-  --background: #090b10;
-  --foreground: #f4f4f5;
-  --muted: #8d929e;
-  --line: rgba(255, 255, 255, 0.09);
-  --lime: #c8f169;
-  --lime-dark: #9dc94b;
+  --background: #0A0E17;
+  --surface: #111827;
+  --elevated: #162033;
+  --foreground: #F8FAFC;
+  --muted: #94A3B8;
+  --line: #1F2937;
+  --cobalt: #38BDF8;
+  --indigo: #6366F1;
+  --flame: #F97316;
+  --ember: #FBBF24;
+  --lime: #38BDF8;
+  --lime-dark: #0EA5E9;
 }
 
 * {
@@ -23,11 +29,21 @@ body {
   margin: 0;
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+}
+
+.font-display {
+  font-family: "Oxanium", "Inter", system-ui, sans-serif;
+}
+
+.font-mono-num {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
 }
 
 button,
-input {
+input,
+select,
+textarea {
   font: inherit;
 }
 
@@ -40,8 +56,8 @@ button:disabled {
 }
 
 ::selection {
-  background: var(--lime);
-  color: #14170e;
+  background: #F97316;
+  color: #0A0E17;
 }
 
 .page-shell {

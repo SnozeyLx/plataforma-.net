@@ -34,14 +34,23 @@ public sealed class GameDeliveryService(
             from entitlement in database.GameEntitlements.AsNoTracking()
             join game in database.Games.AsNoTracking()
                 on entitlement.GameId equals game.Id
+            join studio in database.Studios.AsNoTracking()
+                on game.StudioId equals studio.Id into studioGroup
+            from studio in studioGroup.DefaultIfEmpty()
             where entitlement.UserId == userId && game.Status == GameStatus.Published
-            orderby game.Name
+            orderby entitlement.IsFavorite descending, game.Name
             select new
             {
                 game.Slug,
                 game.Name,
                 game.Description,
-                entitlement.GrantedAtUtc
+                game.IconUrl,
+                game.LatestVersion,
+                entitlement.GrantedAtUtc,
+                entitlement.IsFavorite,
+                entitlement.LastLaunchedPlatform,
+                StudioName = studio != null ? studio.Name : null,
+                StudioSlug = studio != null ? studio.Slug : null
             }).ToListAsync(cancellationToken);
 
         var cdnReady = IsCdnDeliveryConfigured();
@@ -56,7 +65,13 @@ public sealed class GameDeliveryService(
                 new DateTimeOffset(DateTime.SpecifyKind(game.GrantedAtUtc, DateTimeKind.Utc)),
                 cdnReady && IsBuildConfigured(build?.WindowsObjectPath),
                 cdnReady && IsWebGlBuildConfigured(build),
-                cdnReady && IsBuildConfigured(options.LauncherWindowsObjectPath));
+                cdnReady && IsBuildConfigured(options.LauncherWindowsObjectPath),
+                game.IsFavorite,
+                game.LastLaunchedPlatform,
+                game.IconUrl,
+                game.LatestVersion,
+                game.StudioName,
+                game.StudioSlug);
         }).ToArray();
     }
 
@@ -122,9 +137,27 @@ public sealed class GameDeliveryService(
             return new(GameBuildAccessStatus.ConfigurationUnavailable);
         }
 
+        var normalizedPlatform = isWebGl ? "webgl" : "windows";
+        await database.GameEntitlements
+            .Where(entry => entry.UserId == userId && entry.GameId == game.Value.Id)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(entry => entry.LastLaunchedPlatform, normalizedPlatform),
+                cancellationToken);
+
+        if (isWebGl)
+        {
+            await PlatformAchievementTracker.TryIncrementAsync(
+                database,
+                userId,
+                "WEBGL_PIONEER",
+                1,
+                timeProvider.GetUtcNow().UtcDateTime,
+                cancellationToken);
+        }
+
         return new(GameBuildAccessStatus.Available, new GameBuildAccessResponse(
             game.Value.Slug,
-            isWebGl ? "webgl" : "windows",
+            normalizedPlatform,
             signedUrl,
             expiresAt));
     }

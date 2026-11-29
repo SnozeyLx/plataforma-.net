@@ -29,3 +29,14 @@ public sealed record PasswordResetRequestedResponse(string Message);
 /// Confirmation returned after a password has been reset.
 /// </summary>
 public sealed record PasswordResetResponse(string Message);
+
+/// <summary>
+/// Active session metadata returned for device management.
+/// </summary>
+public sealed record SessionInfoResponse(
+    Guid FamilyId,
+    string ClientPlatform,
+    string? DeviceName,
+    DateTimeOffset CreatedAtUtc,
+    DateTimeOffset? LastUsedAtUtc,
+    DateTimeOffset ExpiresAtUtc);

@@ -37,11 +37,21 @@ public static class ProfileEndpoints
         group.MapPut("", UpdateProfileAsync)
             .WithName("UpdatePlayerProfile")
             .WithSummary("Update the current player's profile")
-            .WithDescription("Updates the gamertag and selected template profile icon.")
+            .WithDescription("Updates gamertag, avatar icon, bio, banner theme, language, and privacy controls.")
             .Accepts<UpdatePlayerProfileRequest>("application/json")
             .Produces<PlayerProfileResponse>()
             .ProducesValidationProblem()
             .ProducesProblem(StatusCodes.Status409Conflict);
+
+        endpoints.MapGet("/api/players/{playerName}", GetPublicProfileAsync)
+            .WithTags("Player profile")
+            .WithName("GetPublicPlayerProfile")
+            .WithSummary("Get a player's public profile by gamertag")
+            .WithDescription("Respects account privacy settings and user blocks.")
+            .AllowAnonymous()
+            .RequireRateLimiting("standard")
+            .Produces<PublicPlayerProfileResponse>()
+            .Produces(StatusCodes.Status404NotFound);
 
         return group;
     }
@@ -139,8 +149,7 @@ public static class ProfileEndpoints
 
         var profile = await friendService.UpdateProfileAsync(
             userId,
-            request.PlayerName.Trim(),
-            request.ProfileIconId,
+            request,
             cancellationToken);
 
         if (profile is null)
@@ -161,6 +170,17 @@ public static class ProfileEndpoints
         }
 
         return TypedResults.Ok(profile);
+    }
+
+    private static async Task<Results<Ok<PublicPlayerProfileResponse>, NotFound>> GetPublicProfileAsync(
+        string playerName,
+        ClaimsPrincipal principal,
+        IFriendService friendService,
+        CancellationToken cancellationToken)
+    {
+        Guid? viewerUserId = TryGetUserId(principal, out var parsed) ? parsed : null;
+        var profile = await friendService.GetPublicProfileAsync(playerName, viewerUserId, cancellationToken);
+        return profile is null ? TypedResults.NotFound() : TypedResults.Ok(profile);
     }
 
     private static bool TryGetUserId(ClaimsPrincipal principal, out Guid userId) =>

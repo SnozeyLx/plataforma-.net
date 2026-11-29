@@ -27,6 +27,14 @@ public static class GameDeliveryEndpoints
             .WithDescription("Returns persistent entitlements and indicates which builds are configured.")
             .Produces<IReadOnlyList<GameLibraryItemResponse>>();
 
+        group.MapPut("/library/{slug}/favorite", SetLibraryFavoriteAsync)
+            .WithName("SetLibraryGameFavorite")
+            .WithSummary("Toggle favorite status for an owned game in the library")
+            .Accepts<FavoriteToggleRequest>("application/json")
+            .Produces(StatusCodes.Status204NoContent)
+            .Produces(StatusCodes.Status404NotFound)
+            .ProducesValidationProblem();
+
         group.MapGet("/games/{slug}/access", GetBuildAccessAsync)
             .WithName("GetGameBuildAccess")
             .WithSummary("Get temporary access to an owned game build")
@@ -79,6 +87,34 @@ public static class GameDeliveryEndpoints
 
         var library = await gameDeliveryService.GetLibraryAsync(userId, cancellationToken);
         return TypedResults.Ok(library);
+    }
+
+    private static async Task<Results<
+        NoContent,
+        UnauthorizedHttpResult,
+        NotFound,
+        ValidationProblem>> SetLibraryFavoriteAsync(
+        string slug,
+        FavoriteToggleRequest? request,
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(principal, out var userId))
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        if (request is null)
+        {
+            return TypedResults.ValidationProblem(new Dictionary<string, string[]>
+            {
+                ["request"] = ["A JSON request body is required."]
+            });
+        }
+
+        var updated = await storeService.SetFavoriteGameAsync(userId, slug, request.IsFavorite, cancellationToken);
+        return updated ? TypedResults.NoContent() : TypedResults.NotFound();
     }
 
     private static async Task<Results<

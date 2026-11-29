@@ -9,6 +9,11 @@ public interface IFriendService
 {
     Task<PlayerProfileResponse?> GetProfileAsync(Guid userId, CancellationToken cancellationToken);
 
+    Task<PublicPlayerProfileResponse?> GetPublicProfileAsync(
+        string playerName,
+        Guid? viewerUserId,
+        CancellationToken cancellationToken);
+
     Task<bool> IsPlayerNameTakenAsync(
         string normalizedPlayerName,
         Guid? exceptUserId,
@@ -21,8 +26,7 @@ public interface IFriendService
 
     Task<PlayerProfileResponse?> UpdateProfileAsync(
         Guid userId,
-        string playerName,
-        int profileIconId,
+        UpdatePlayerProfileRequest request,
         CancellationToken cancellationToken);
 
     Task<IReadOnlyList<PlayerSearchResponse>> SearchAsync(

@@ -29,11 +29,20 @@ public sealed class TokenService(
     /// <inheritdoc />
     public async Task<AuthTokensResponse> CreateTokenPairAsync(
         ApplicationUser user,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? clientPlatform = null,
+        string? deviceName = null)
     {
         var now = timeProvider.GetUtcNow();
         var familyId = Guid.NewGuid();
-        var (rawToken, refreshToken) = CreateRefreshToken(user.Id, familyId, now);
+        var normalizedPlatform = NormalizeClientPlatform(clientPlatform);
+        var sanitizedDevice = SanitizeDeviceName(deviceName);
+        var (rawToken, refreshToken) = CreateRefreshToken(
+            user.Id,
+            familyId,
+            now,
+            normalizedPlatform,
+            sanitizedDevice);
 
         dbContext.RefreshTokens.Add(refreshToken);
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -76,8 +85,12 @@ public sealed class TokenService(
             return null;
         }
 
-        var (replacementRawToken, replacement) =
-            CreateRefreshToken(storedToken.UserId, storedToken.FamilyId, now);
+        var (replacementRawToken, replacement) = CreateRefreshToken(
+            storedToken.UserId,
+            storedToken.FamilyId,
+            now,
+            storedToken.ClientPlatform,
+            storedToken.DeviceName);
         storedToken.RevokedAtUtc = now.UtcDateTime;
         storedToken.ReplacedByTokenHash = replacement.TokenHash;
         storedToken.ConcurrencyStamp = Guid.NewGuid().ToString("N");
@@ -132,6 +145,80 @@ public sealed class TokenService(
                 cancellationToken);
     }
 
+    public async Task<IReadOnlyList<SessionInfoResponse>> GetActiveSessionsAsync(
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
+        var activeTokens = await dbContext.RefreshTokens
+            .AsNoTracking()
+            .Where(token =>
+                token.UserId == userId &&
+                token.RevokedAtUtc == null &&
+                token.ExpiresAtUtc > nowUtc)
+            .OrderByDescending(token => token.LastUsedAtUtc ?? token.CreatedAtUtc)
+            .ToListAsync(cancellationToken);
+
+        return activeTokens
+            .GroupBy(token => token.FamilyId)
+            .Select(group => group.First())
+            .Select(token => new SessionInfoResponse(
+                token.FamilyId,
+                token.ClientPlatform,
+                token.DeviceName,
+                AsUtcOffset(token.CreatedAtUtc),
+                token.LastUsedAtUtc.HasValue ? AsUtcOffset(token.LastUsedAtUtc.Value) : null,
+                AsUtcOffset(token.ExpiresAtUtc)))
+            .ToArray();
+    }
+
+    public async Task<bool> RevokeSessionFamilyAsync(
+        Guid userId,
+        Guid familyId,
+        CancellationToken cancellationToken)
+    {
+        var revokedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
+        var updated = await dbContext.RefreshTokens
+            .Where(token => token.UserId == userId && token.FamilyId == familyId && token.RevokedAtUtc == null)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(token => token.RevokedAtUtc, revokedAtUtc)
+                    .SetProperty(token => token.ConcurrencyStamp, Guid.NewGuid().ToString("N")),
+                cancellationToken);
+        return updated > 0;
+    }
+
+    public async Task RevokeOtherSessionsAsync(
+        Guid userId,
+        string? keepRefreshToken,
+        CancellationToken cancellationToken)
+    {
+        Guid? keepFamilyId = null;
+        if (!string.IsNullOrWhiteSpace(keepRefreshToken))
+        {
+            var tokenHash = HashToken(keepRefreshToken.Trim());
+            keepFamilyId = await dbContext.RefreshTokens
+                .AsNoTracking()
+                .Where(token => token.UserId == userId && token.TokenHash == tokenHash)
+                .Select(token => (Guid?)token.FamilyId)
+                .SingleOrDefaultAsync(cancellationToken);
+        }
+
+        var revokedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
+        var query = dbContext.RefreshTokens
+            .Where(token => token.UserId == userId && token.RevokedAtUtc == null);
+        if (keepFamilyId.HasValue)
+        {
+            query = query.Where(token => token.FamilyId != keepFamilyId.Value);
+        }
+
+        await query.ExecuteUpdateAsync(
+            setters => setters
+                .SetProperty(token => token.RevokedAtUtc, revokedAtUtc)
+                .SetProperty(token => token.ConcurrencyStamp, Guid.NewGuid().ToString("N")),
+            cancellationToken);
+    }
+
     private async Task RevokeFamilyAsync(
         Guid familyId,
         DateTime revokedAtUtc,
@@ -149,7 +236,9 @@ public sealed class TokenService(
     private (string RawToken, RefreshToken Entity) CreateRefreshToken(
         Guid userId,
         Guid familyId,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        string clientPlatform,
+        string? deviceName)
     {
         var rawToken = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(64));
         var entity = new RefreshToken
@@ -158,11 +247,36 @@ public sealed class TokenService(
             FamilyId = familyId,
             TokenHash = HashToken(rawToken),
             CreatedAtUtc = now.UtcDateTime,
-            ExpiresAtUtc = now.AddDays(_options.RefreshTokenDays).UtcDateTime
+            LastUsedAtUtc = now.UtcDateTime,
+            ExpiresAtUtc = now.AddDays(_options.RefreshTokenDays).UtcDateTime,
+            ClientPlatform = clientPlatform,
+            DeviceName = deviceName
         };
 
         return (rawToken, entity);
     }
+
+    private static string NormalizeClientPlatform(string? clientPlatform) =>
+        clientPlatform?.Trim().ToLowerInvariant() switch
+        {
+            "windowslauncher" or "launcher" or "windows" or "pc" => "WindowsLauncher",
+            "mobile" or "android" or "ios" => "Mobile",
+            _ => "Web"
+        };
+
+    private static string? SanitizeDeviceName(string? deviceName)
+    {
+        var trimmed = deviceName?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            return null;
+        }
+
+        return trimmed.Length <= 120 ? trimmed : trimmed[..120];
+    }
+
+    private static DateTimeOffset AsUtcOffset(DateTime value) =>
+        new(DateTime.SpecifyKind(value, DateTimeKind.Utc));
 
     private AuthTokensResponse CreateResponse(
         ApplicationUser user,

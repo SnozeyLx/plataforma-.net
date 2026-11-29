@@ -1,0 +1,22 @@
+<svg width="512" height="512" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="l5bg" cx="35%" cy="30%" r="75%">
+      <stop offset="0%" stop-color="#3F4D61"/>
+      <stop offset="48%" stop-color="#1E2633"/>
+      <stop offset="100%" stop-color="#0B0F17"/>
+    </radialGradient>
+    <linearGradient id="fgClean" x1="60" y1="36" x2="92" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE047"/>
+      <stop offset="45%" stop-color="#F97316"/>
+      <stop offset="100%" stop-color="#EA580C"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="112" height="112" rx="26" fill="url(#l5bg)" stroke="#64748B" stroke-width="2.2"/>
+  <circle cx="60" cy="60" r="46" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1"/>
+  <circle cx="60" cy="60" r="34" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1"/>
+  <path d="M56 103 C33 99 21 82 23 63 C24 53 30 47 33 43 C30 52 34 60 40 61 C36 50 37 37 45 29 C43 37 46 43 51 45 C45 31 51 15 71 10 C63 20 65 30 74 40 C85 50 96 61 94 77 C92 92 77 102 56 103 Z" fill="#070A10" stroke="#CBD5E1" stroke-opacity="0.55" stroke-width="2"/>
+  <g stroke="#070A10" stroke-width="5" stroke-linejoin="round" style="paint-order:stroke">
+    <path fill-rule="evenodd" clip-rule="evenodd" d="M29 43 H52 L57 48 V78 L52 83 H29 L24 78 V48 Z M35 52 V74 H46 V52 Z" fill="#F8FAFC"/>
+    <path d="M64 43 H96 L92 52 H75 V59 H89 L86 68 H75 V83 H64 V43 Z" fill="url(#fgClean)"/>
+  </g>
+</svg>

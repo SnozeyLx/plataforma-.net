@@ -24,6 +24,15 @@ public interface IFriendChatService
         Guid friendUserId,
         string? content,
         CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<ChatConversationSummaryResponse>> GetConversationsAsync(
+        Guid userId,
+        CancellationToken cancellationToken);
+
+    Task<int> MarkAsReadAsync(
+        Guid userId,
+        Guid friendUserId,
+        CancellationToken cancellationToken);
 }
 
 public enum SendChatMessageStatus

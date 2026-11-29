@@ -53,6 +53,21 @@ public sealed class RefreshToken
     public string ConcurrencyStamp { get; set; } = Guid.NewGuid().ToString("N");
 
     /// <summary>
+    /// Gets or sets the friendly device or browser label associated with this session.
+    /// </summary>
+    public string? DeviceName { get; set; }
+
+    /// <summary>
+    /// Gets or sets the client platform identifier (e.g. Web, WindowsLauncher, Mobile).
+    /// </summary>
+    public string ClientPlatform { get; set; } = "Web";
+
+    /// <summary>
+    /// Gets or sets the UTC time when this session family was last seen.
+    /// </summary>
+    public DateTime? LastUsedAtUtc { get; set; }
+
+    /// <summary>
     /// Gets or sets the owning user.
     /// </summary>
     public ApplicationUser User { get; set; } = null!;

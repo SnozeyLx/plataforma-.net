@@ -24,4 +24,14 @@ public sealed class GameEntitlement
     /// Gets or sets when the entitlement was granted in UTC.
     /// </summary>
     public DateTime GrantedAtUtc { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the player marked this game as a library favorite.
+    /// </summary>
+    public bool IsFavorite { get; set; }
+
+    /// <summary>
+    /// Gets or sets the last platform used to launch this game (e.g. webgl, windows, mobile).
+    /// </summary>
+    public string? LastLaunchedPlatform { get; set; }
 }

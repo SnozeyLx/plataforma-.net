@@ -10,7 +10,8 @@ namespace Plataforma.AuthApi.Services;
 /// </summary>
 public sealed class FriendChatService(
     PlatformDbContext dbContext,
-    TimeProvider timeProvider) : IFriendChatService
+    TimeProvider timeProvider,
+    IPlayerPresenceTracker presenceTracker) : IFriendChatService
 {
     private const int MaximumMessageLength = 2000;
 
@@ -110,13 +111,112 @@ public sealed class FriendChatService(
         return new SendChatMessageResult(SendChatMessageStatus.Sent, ToResponse(message));
     }
 
+    public async Task<IReadOnlyList<ChatConversationSummaryResponse>> GetConversationsAsync(
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        var friendIds = await dbContext.FriendConnections
+            .AsNoTracking()
+            .Where(connection =>
+                connection.Status == FriendConnectionStatus.Accepted &&
+                (connection.LowerUserId == userId || connection.UpperUserId == userId))
+            .Select(connection => connection.LowerUserId == userId
+                ? connection.UpperUserId
+                : connection.LowerUserId)
+            .ToListAsync(cancellationToken);
+
+        if (friendIds.Count == 0)
+        {
+            return [];
+        }
+
+        var usersById = await dbContext.Users
+            .AsNoTracking()
+            .Where(user => friendIds.Contains(user.Id) && user.DeactivatedAtUtc == null)
+            .Select(user => new { user.Id, user.PlayerName, user.ProfileIconId })
+            .ToDictionaryAsync(user => user.Id, cancellationToken);
+
+        var recentMessages = await dbContext.FriendMessages
+            .AsNoTracking()
+            .Where(message =>
+                (message.SenderUserId == userId && friendIds.Contains(message.RecipientUserId)) ||
+                (message.RecipientUserId == userId && friendIds.Contains(message.SenderUserId)))
+            .OrderByDescending(message => message.CreatedAtUtc)
+            .ToListAsync(cancellationToken);
+
+        var lastByFriend = new Dictionary<Guid, FriendMessage>();
+        var unreadByFriend = new Dictionary<Guid, int>();
+
+        foreach (var message in recentMessages)
+        {
+            var friendId = message.SenderUserId == userId
+                ? message.RecipientUserId
+                : message.SenderUserId;
+            if (!lastByFriend.ContainsKey(friendId))
+            {
+                lastByFriend[friendId] = message;
+            }
+
+            if (message.RecipientUserId == userId && message.ReadAtUtc is null)
+            {
+                unreadByFriend[friendId] = unreadByFriend.GetValueOrDefault(friendId) + 1;
+            }
+        }
+
+        var onlineUsers = presenceTracker.GetOnlineUsers(friendIds);
+
+        return usersById.Values
+            .Select(friend =>
+            {
+                lastByFriend.TryGetValue(friend.Id, out var lastMessage);
+                return new ChatConversationSummaryResponse(
+                    friend.Id,
+                    friend.PlayerName ?? string.Empty,
+                    friend.ProfileIconId,
+                    onlineUsers.Contains(friend.Id),
+                    lastMessage?.Content,
+                    lastMessage?.SenderUserId,
+                    lastMessage is null
+                        ? null
+                        : new DateTimeOffset(DateTime.SpecifyKind(lastMessage.CreatedAtUtc, DateTimeKind.Utc)),
+                    unreadByFriend.GetValueOrDefault(friend.Id));
+            })
+            .OrderByDescending(summary => summary.LastMessageAtUtc ?? DateTimeOffset.MinValue)
+            .ThenBy(summary => summary.PlayerName)
+            .ToArray();
+    }
+
+    public async Task<int> MarkAsReadAsync(
+        Guid userId,
+        Guid friendUserId,
+        CancellationToken cancellationToken)
+    {
+        if (!await CanChatAsync(userId, friendUserId, cancellationToken))
+        {
+            return 0;
+        }
+
+        var readAtUtc = timeProvider.GetUtcNow().UtcDateTime;
+        return await dbContext.FriendMessages
+            .Where(message =>
+                message.SenderUserId == friendUserId &&
+                message.RecipientUserId == userId &&
+                message.ReadAtUtc == null)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(message => message.ReadAtUtc, readAtUtc),
+                cancellationToken);
+    }
+
     private static ChatMessageResponse ToResponse(FriendMessage message) =>
         new(
             message.Id,
             message.SenderUserId,
             message.RecipientUserId,
             message.Content,
-            new DateTimeOffset(DateTime.SpecifyKind(message.CreatedAtUtc, DateTimeKind.Utc)));
+            new DateTimeOffset(DateTime.SpecifyKind(message.CreatedAtUtc, DateTimeKind.Utc)),
+            message.ReadAtUtc.HasValue
+                ? new DateTimeOffset(DateTime.SpecifyKind(message.ReadAtUtc.Value, DateTimeKind.Utc))
+                : null);
 
     private static (Guid Lower, Guid Upper) OrderIds(Guid first, Guid second) =>
         first.CompareTo(second) < 0 ? (first, second) : (second, first);

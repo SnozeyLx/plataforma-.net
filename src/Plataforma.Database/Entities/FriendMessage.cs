@@ -14,4 +14,6 @@ public sealed class FriendMessage
     public required string Content { get; set; }
 
     public DateTime CreatedAtUtc { get; set; }
+
+    public DateTime? ReadAtUtc { get; set; }
 }

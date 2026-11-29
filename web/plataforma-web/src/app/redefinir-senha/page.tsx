@@ -1,10 +1,9 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { PasswordResetForm } from "@/components/password-reset-form";
 
 export const metadata: Metadata = {
-  title: "Redefinir senha | Playlab",
-  description: "Escolha uma nova senha para acessar sua conta Playlab.",
+  title: "Redefinir senha | ON FIRE",
+  description: "Escolha uma nova senha para acessar sua conta ON FIRE.",
 };
 
 interface ResetPasswordSearchParams {
@@ -20,21 +19,11 @@ export default async function ResetPasswordPage({
   const params = await searchParams;
 
   return (
-    <div className="page-shell">
-      <header className="topbar">
-        <Link aria-label="Playlab" className="brand" href="/">
-          <span className="brand-name">PLAYLAB</span>
-        </Link>
-        <div className="topbar-meta">Conta segura</div>
-      </header>
+    <div className="mx-auto max-w-xl py-8">
       <PasswordResetForm
         email={typeof params.email === "string" ? params.email : ""}
         token={typeof params.token === "string" ? params.token : ""}
       />
-      <footer className="footer">
-        <span>Playlab</span>
-        <span>Redefinição segura de senha</span>
-      </footer>
     </div>
   );
 }

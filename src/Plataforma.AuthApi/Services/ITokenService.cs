@@ -16,6 +16,22 @@ public interface ITokenService
     /// <returns>The access and refresh token pair.</returns>
     Task<AuthTokensResponse> CreateTokenPairAsync(
         ApplicationUser user,
+        CancellationToken cancellationToken,
+        string? clientPlatform = null,
+        string? deviceName = null);
+
+    Task<IReadOnlyList<SessionInfoResponse>> GetActiveSessionsAsync(
+        Guid userId,
+        CancellationToken cancellationToken);
+
+    Task<bool> RevokeSessionFamilyAsync(
+        Guid userId,
+        Guid familyId,
+        CancellationToken cancellationToken);
+
+    Task RevokeOtherSessionsAsync(
+        Guid userId,
+        string? keepRefreshToken,
         CancellationToken cancellationToken);
 
     /// <summary>

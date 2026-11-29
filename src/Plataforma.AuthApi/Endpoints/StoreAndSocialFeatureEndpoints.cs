@@ -1,0 +1,327 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Plataforma.AuthApi.Contracts;
+using Plataforma.AuthApi.Services;
+
+namespace Plataforma.AuthApi.Endpoints;
+
+/// <summary>
+/// Maps public store catalog, studio pages, wishlist, library favorites, platform achievements, and notifications.
+/// </summary>
+public static class StoreAndSocialFeatureEndpoints
+{
+    public static IEndpointRouteBuilder MapStoreAndSocialFeatureEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        var storeGroup = endpoints.MapGroup("/api/store")
+            .WithTags("Store")
+            .RequireRateLimiting("standard");
+
+        storeGroup.MapGet("/games", GetGamesAsync)
+            .WithName("GetStoreGames")
+            .WithSummary("Search and filter published games in the store catalog")
+            .AllowAnonymous()
+            .Produces<IReadOnlyList<StoreGameCardResponse>>();
+
+        storeGroup.MapGet("/games/{slug}", GetGameDetailAsync)
+            .WithName("GetStoreGameDetail")
+            .WithSummary("Get full store game page data, WebGL lock/unlock status, studio link, and requirements")
+            .AllowAnonymous()
+            .Produces<StoreGameDetailResponse>()
+            .Produces(StatusCodes.Status404NotFound);
+
+        var studiosGroup = endpoints.MapGroup("/api/studios")
+            .WithTags("Studios")
+            .RequireRateLimiting("standard");
+
+        studiosGroup.MapGet("/{slug}", GetStudioAsync)
+            .WithName("GetStudioDetail")
+            .WithSummary("Get a producer/studio page with its published games and follower count")
+            .AllowAnonymous()
+            .Produces<StudioDetailResponse>()
+            .Produces(StatusCodes.Status404NotFound);
+
+        studiosGroup.MapPost("/{slug}/follow", FollowStudioAsync)
+            .WithName("FollowStudio")
+            .WithSummary("Follow a producer/studio")
+            .RequireAuthorization()
+            .Produces(StatusCodes.Status204NoContent)
+            .Produces(StatusCodes.Status404NotFound);
+
+        studiosGroup.MapDelete("/{slug}/follow", UnfollowStudioAsync)
+            .WithName("UnfollowStudio")
+            .WithSummary("Unfollow a producer/studio")
+            .RequireAuthorization()
+            .Produces(StatusCodes.Status204NoContent)
+            .Produces(StatusCodes.Status404NotFound);
+
+        var wishlistGroup = endpoints.MapGroup("/api/wishlist")
+            .WithTags("Wishlist")
+            .RequireAuthorization()
+            .RequireRateLimiting("standard");
+
+        wishlistGroup.MapGet("", GetWishlistAsync)
+            .WithName("GetWishlist")
+            .WithSummary("List games on the current player's wishlist")
+            .Produces<IReadOnlyList<WishlistItemResponse>>();
+
+        wishlistGroup.MapPost("/{slug}", AddWishlistAsync)
+            .WithName("AddWishlistItem")
+            .WithSummary("Add a game to the current player's wishlist")
+            .Produces(StatusCodes.Status204NoContent)
+            .Produces(StatusCodes.Status404NotFound);
+
+        wishlistGroup.MapPut("/{slug}", UpdateWishlistAsync)
+            .WithName("UpdateWishlistItem")
+            .WithSummary("Update wishlist discount alert preference for a game")
+            .Accepts<WishlistUpdateRequest>("application/json")
+            .Produces(StatusCodes.Status204NoContent)
+            .Produces(StatusCodes.Status404NotFound);
+
+        wishlistGroup.MapDelete("/{slug}", RemoveWishlistAsync)
+            .WithName("RemoveWishlistItem")
+            .WithSummary("Remove a game from the current player's wishlist")
+            .Produces(StatusCodes.Status204NoContent)
+            .Produces(StatusCodes.Status404NotFound);
+
+        endpoints.MapGet("/api/platform-achievements", GetPlatformAchievementsAsync)
+            .WithTags("Platform achievements")
+            .WithName("GetPlatformAchievements")
+            .WithSummary("Get platform-wide milestone achievements and player progress")
+            .RequireAuthorization()
+            .RequireRateLimiting("standard")
+            .Produces<IReadOnlyList<PlatformAchievementResponse>>();
+
+        var notificationsGroup = endpoints.MapGroup("/api/notifications")
+            .WithTags("Notifications")
+            .RequireAuthorization()
+            .RequireRateLimiting("standard");
+
+        notificationsGroup.MapGet("", GetNotificationsAsync)
+            .WithName("GetNotifications")
+            .WithSummary("Get persisted notifications and unread count")
+            .Produces<NotificationFeedResponse>();
+
+        notificationsGroup.MapPost("/{notificationId:guid}/read", MarkNotificationReadAsync)
+            .WithName("MarkNotificationRead")
+            .WithSummary("Mark a notification as read")
+            .Produces(StatusCodes.Status204NoContent)
+            .Produces(StatusCodes.Status404NotFound);
+
+        notificationsGroup.MapPost("/read-all", MarkAllNotificationsReadAsync)
+            .WithName("MarkAllNotificationsRead")
+            .WithSummary("Mark all notifications for the current player as read")
+            .Produces<MarkNotificationsReadResponse>();
+
+        return endpoints;
+    }
+
+    private sealed record MarkNotificationsReadResponse(int MarkedCount);
+
+    private static async Task<Ok<IReadOnlyList<StoreGameCardResponse>>> GetGamesAsync(
+        string? q,
+        string? category,
+        string? platform,
+        bool featuredOnly,
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var games = await storeService.GetGamesAsync(
+            TryGetUserId(principal),
+            q,
+            category,
+            platform,
+            featuredOnly,
+            cancellationToken);
+        return TypedResults.Ok(games);
+    }
+
+    private static async Task<Results<Ok<StoreGameDetailResponse>, NotFound>> GetGameDetailAsync(
+        string slug,
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var detail = await storeService.GetGameDetailAsync(TryGetUserId(principal), slug, cancellationToken);
+        return detail is null ? TypedResults.NotFound() : TypedResults.Ok(detail);
+    }
+
+    private static async Task<Results<Ok<StudioDetailResponse>, NotFound>> GetStudioAsync(
+        string slug,
+        string? q,
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var studio = await storeService.GetStudioDetailAsync(TryGetUserId(principal), slug, q, cancellationToken);
+        return studio is null ? TypedResults.NotFound() : TypedResults.Ok(studio);
+    }
+
+    private static async Task<Results<NoContent, UnauthorizedHttpResult, NotFound>> FollowStudioAsync(
+        string slug,
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        return await storeService.FollowStudioAsync(userId.Value, slug, cancellationToken)
+            ? TypedResults.NoContent()
+            : TypedResults.NotFound();
+    }
+
+    private static async Task<Results<NoContent, UnauthorizedHttpResult, NotFound>> UnfollowStudioAsync(
+        string slug,
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        return await storeService.UnfollowStudioAsync(userId.Value, slug, cancellationToken)
+            ? TypedResults.NoContent()
+            : TypedResults.NotFound();
+    }
+
+    private static async Task<Results<Ok<IReadOnlyList<WishlistItemResponse>>, UnauthorizedHttpResult>> GetWishlistAsync(
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        return TypedResults.Ok(await storeService.GetWishlistAsync(userId.Value, cancellationToken));
+    }
+
+    private static async Task<Results<NoContent, UnauthorizedHttpResult, NotFound>> AddWishlistAsync(
+        string slug,
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        return await storeService.UpsertWishlistAsync(userId.Value, slug, notifyOnDiscount: true, cancellationToken)
+            ? TypedResults.NoContent()
+            : TypedResults.NotFound();
+    }
+
+    private static async Task<Results<NoContent, UnauthorizedHttpResult, NotFound>> UpdateWishlistAsync(
+        string slug,
+        WishlistUpdateRequest? request,
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        var notify = request?.NotifyOnDiscount ?? true;
+        return await storeService.UpsertWishlistAsync(userId.Value, slug, notify, cancellationToken)
+            ? TypedResults.NoContent()
+            : TypedResults.NotFound();
+    }
+
+    private static async Task<Results<NoContent, UnauthorizedHttpResult, NotFound>> RemoveWishlistAsync(
+        string slug,
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        return await storeService.RemoveFromWishlistAsync(userId.Value, slug, cancellationToken)
+            ? TypedResults.NoContent()
+            : TypedResults.NotFound();
+    }
+
+    private static async Task<Results<Ok<IReadOnlyList<PlatformAchievementResponse>>, UnauthorizedHttpResult>> GetPlatformAchievementsAsync(
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        return TypedResults.Ok(await storeService.GetPlatformAchievementsAsync(userId.Value, cancellationToken));
+    }
+
+    private static async Task<Results<Ok<NotificationFeedResponse>, UnauthorizedHttpResult>> GetNotificationsAsync(
+        int limit,
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        return TypedResults.Ok(await storeService.GetNotificationsAsync(userId.Value, limit == 0 ? 20 : limit, cancellationToken));
+    }
+
+    private static async Task<Results<NoContent, UnauthorizedHttpResult, NotFound>> MarkNotificationReadAsync(
+        Guid notificationId,
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        return await storeService.MarkNotificationReadAsync(userId.Value, notificationId, cancellationToken)
+            ? TypedResults.NoContent()
+            : TypedResults.NotFound();
+    }
+
+    private static async Task<Results<Ok<MarkNotificationsReadResponse>, UnauthorizedHttpResult>> MarkAllNotificationsReadAsync(
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        var count = await storeService.MarkAllNotificationsReadAsync(userId.Value, cancellationToken);
+        return TypedResults.Ok(new MarkNotificationsReadResponse(count));
+    }
+
+    private static Guid? TryGetUserId(ClaimsPrincipal principal) =>
+        Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var userId)
+            ? userId
+            : null;
+}

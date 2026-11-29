@@ -11,7 +11,8 @@ namespace Plataforma.AuthApi.Services;
 /// </summary>
 public sealed class FriendService(
     PlatformDbContext dbContext,
-    TimeProvider timeProvider) : IFriendService
+    TimeProvider timeProvider,
+    IPlayerPresenceTracker presenceTracker) : IFriendService
 {
     private const int SearchResultLimit = 20;
 
@@ -21,9 +22,97 @@ public sealed class FriendService(
     {
         return await dbContext.Users
             .AsNoTracking()
-            .Where(user => user.Id == userId)
-            .Select(user => new PlayerProfileResponse(user.Id, user.PlayerName, user.ProfileIconId))
+            .Where(user => user.Id == userId && user.DeactivatedAtUtc == null)
+            .Select(user => ToPlayerProfileResponse(user))
             .SingleOrDefaultAsync(cancellationToken);
+    }
+
+    public async Task<PublicPlayerProfileResponse?> GetPublicProfileAsync(
+        string playerName,
+        Guid? viewerUserId,
+        CancellationToken cancellationToken)
+    {
+        var normalized = NormalizePlayerName(playerName.Trim());
+        var target = await dbContext.Users
+            .AsNoTracking()
+            .SingleOrDefaultAsync(
+                user => user.NormalizedPlayerName == normalized && user.DeactivatedAtUtc == null,
+                cancellationToken);
+        if (target is null || string.IsNullOrWhiteSpace(target.PlayerName))
+        {
+            return null;
+        }
+
+        var isSelf = viewerUserId == target.Id;
+        var isFriend = false;
+        var hasPendingRequest = false;
+        var isBlocked = false;
+
+        if (viewerUserId.HasValue && !isSelf)
+        {
+            isBlocked = await AreEitherBlockedAsync(viewerUserId.Value, target.Id, cancellationToken);
+            var (lowerUserId, upperUserId) = OrderIds(viewerUserId.Value, target.Id);
+            var connection = await dbContext.FriendConnections
+                .AsNoTracking()
+                .SingleOrDefaultAsync(
+                    entry => entry.LowerUserId == lowerUserId && entry.UpperUserId == upperUserId,
+                    cancellationToken);
+            if (connection is not null)
+            {
+                isFriend = connection.Status == FriendConnectionStatus.Accepted;
+                hasPendingRequest = connection.Status == FriendConnectionStatus.Pending;
+            }
+        }
+
+        var isPrivateProfile = !isSelf && (
+            isBlocked ||
+            target.ProfileVisibility == ProfileVisibilityScope.Private ||
+            (target.ProfileVisibility == ProfileVisibilityScope.FriendsOnly && !isFriend));
+
+        var canViewLibrary = !isBlocked && (
+            isSelf ||
+            target.LibraryVisibility == ProfileVisibilityScope.Public ||
+            (target.LibraryVisibility == ProfileVisibilityScope.FriendsOnly && isFriend));
+
+        var games = canViewLibrary
+            ? await (
+                from progress in dbContext.GamePlayerProgress.AsNoTracking()
+                join game in dbContext.Games.AsNoTracking() on progress.GameId equals game.Id
+                where progress.UserId == target.Id && game.Status == GameStatus.Published
+                orderby progress.LastPlayedAtUtc descending, progress.TotalPlaytimeSeconds descending
+                select new PublicPlayerGameSummary(
+                    game.Slug,
+                    game.Name,
+                    game.IconUrl,
+                    progress.TotalPlaytimeSeconds,
+                    progress.Level))
+                .Take(6)
+                .ToListAsync(cancellationToken)
+            : [];
+
+        var canSendFriendRequest =
+            viewerUserId.HasValue &&
+            !isSelf &&
+            !isBlocked &&
+            !isFriend &&
+            !hasPendingRequest &&
+            target.FriendRequestPolicy == FriendRequestPolicy.Everyone;
+
+        return new PublicPlayerProfileResponse(
+            target.Id,
+            target.PlayerName,
+            target.ProfileIconId,
+            target.BannerThemeId,
+            target.PlatformLevel,
+            target.PlatformExperience,
+            !isBlocked && presenceTracker.IsOnline(target.Id),
+            isFriend,
+            hasPendingRequest,
+            isBlocked,
+            canSendFriendRequest,
+            isPrivateProfile,
+            isPrivateProfile ? null : target.Bio,
+            games);
     }
 
     public Task<bool> IsPlayerNameTakenAsync(
@@ -77,23 +166,23 @@ public sealed class FriendService(
 
         return new SetPlayerNameResult(
             SetPlayerNameStatus.Updated,
-            new PlayerProfileResponse(user.Id, user.PlayerName, user.ProfileIconId));
+            ToPlayerProfileResponse(user));
     }
 
     public async Task<PlayerProfileResponse?> UpdateProfileAsync(
         Guid userId,
-        string playerName,
-        int profileIconId,
+        UpdatePlayerProfileRequest request,
         CancellationToken cancellationToken)
     {
         var user = await dbContext.Users.SingleOrDefaultAsync(
-            account => account.Id == userId,
+            account => account.Id == userId && account.DeactivatedAtUtc == null,
             cancellationToken);
         if (user is null)
         {
             return null;
         }
 
+        var playerName = request.PlayerName.Trim();
         var normalizedPlayerName = NormalizePlayerName(playerName);
         if (await IsPlayerNameTakenAsync(normalizedPlayerName, userId, cancellationToken))
         {
@@ -102,7 +191,42 @@ public sealed class FriendService(
 
         user.PlayerName = playerName;
         user.NormalizedPlayerName = normalizedPlayerName;
-        user.ProfileIconId = profileIconId;
+        user.ProfileIconId = request.ProfileIconId;
+        if (request.Bio is not null)
+        {
+            var trimmedBio = request.Bio.Trim();
+            user.Bio = string.IsNullOrEmpty(trimmedBio) ? null : trimmedBio;
+        }
+
+        if (request.BannerThemeId.HasValue)
+        {
+            user.BannerThemeId = request.BannerThemeId.Value;
+        }
+
+        if (request.ProfileVisibility.HasValue)
+        {
+            user.ProfileVisibility = request.ProfileVisibility.Value;
+        }
+
+        if (request.LibraryVisibility.HasValue)
+        {
+            user.LibraryVisibility = request.LibraryVisibility.Value;
+        }
+
+        if (request.InventoryVisibility.HasValue)
+        {
+            user.InventoryVisibility = request.InventoryVisibility.Value;
+        }
+
+        if (request.FriendRequestPolicy.HasValue)
+        {
+            user.FriendRequestPolicy = request.FriendRequestPolicy.Value;
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.PreferredLanguage))
+        {
+            user.PreferredLanguage = request.PreferredLanguage.Trim();
+        }
 
         try
         {
@@ -118,7 +242,7 @@ public sealed class FriendService(
             throw;
         }
 
-        return new PlayerProfileResponse(user.Id, user.PlayerName, user.ProfileIconId);
+        return ToPlayerProfileResponse(user);
     }
 
     public async Task<IReadOnlyList<PlayerSearchResponse>> SearchAsync(
@@ -132,6 +256,7 @@ public sealed class FriendService(
             .AsNoTracking()
             .Where(user =>
                 user.Id != userId &&
+                user.DeactivatedAtUtc == null &&
                 user.NormalizedPlayerName != null &&
                 user.NormalizedPlayerName.StartsWith(normalizedPrefix) &&
                 !dbContext.UserBlocks.Any(block =>
@@ -142,7 +267,7 @@ public sealed class FriendService(
                     (connection.LowerUserId == user.Id && connection.UpperUserId == userId)))
             .OrderBy(user => user.NormalizedPlayerName)
             .Take(SearchResultLimit)
-            .Select(user => new PlayerSearchResponse(user.Id, user.PlayerName!))
+            .Select(user => new PlayerSearchResponse(user.Id, user.PlayerName!, user.ProfileIconId))
             .ToListAsync(cancellationToken);
     }
 
@@ -169,19 +294,36 @@ public sealed class FriendService(
             return [];
         }
 
+        var friendIds = connections.Select(connection => connection.UserId).ToArray();
         var friendsById = await dbContext.Users
             .AsNoTracking()
-            .Where(user => connections.Select(connection => connection.UserId).Contains(user.Id))
-            .Select(user => new { user.Id, user.PlayerName })
+            .Where(user => friendIds.Contains(user.Id) && user.DeactivatedAtUtc == null)
+            .Select(user => new { user.Id, user.PlayerName, user.ProfileIconId })
             .ToDictionaryAsync(user => user.Id, cancellationToken);
+
+        var unreadCounts = await dbContext.FriendMessages
+            .AsNoTracking()
+            .Where(message =>
+                message.RecipientUserId == userId &&
+                message.ReadAtUtc == null &&
+                friendIds.Contains(message.SenderUserId))
+            .GroupBy(message => message.SenderUserId)
+            .Select(group => new { SenderUserId = group.Key, Count = group.Count() })
+            .ToDictionaryAsync(item => item.SenderUserId, item => item.Count, cancellationToken);
+
+        var onlineUsers = presenceTracker.GetOnlineUsers(friendIds);
 
         return connections
             .Where(connection => friendsById.ContainsKey(connection.UserId))
             .Select(connection => new FriendResponse(
                 connection.UserId,
                 friendsById[connection.UserId].PlayerName ?? string.Empty,
-                AsUtcOffset(connection.FriendsSinceUtc)))
-            .OrderBy(friend => friend.PlayerName)
+                AsUtcOffset(connection.FriendsSinceUtc),
+                friendsById[connection.UserId].ProfileIconId,
+                onlineUsers.Contains(connection.UserId),
+                unreadCounts.GetValueOrDefault(connection.UserId)))
+            .OrderByDescending(friend => friend.IsOnline)
+            .ThenBy(friend => friend.PlayerName)
             .ToArray();
     }
 
@@ -237,15 +379,16 @@ public sealed class FriendService(
 
         var target = await dbContext.Users
             .AsNoTracking()
-            .Where(user => user.Id == targetUserId && user.PlayerName != null)
-            .Select(user => new { user.Id, user.PlayerName })
+            .Where(user => user.Id == targetUserId && user.PlayerName != null && user.DeactivatedAtUtc == null)
+            .Select(user => new { user.Id, user.PlayerName, user.ProfileIconId, user.FriendRequestPolicy })
             .SingleOrDefaultAsync(cancellationToken);
         if (target is null)
         {
             return new SendFriendRequestResult(SendFriendRequestStatus.TargetNotFound, null);
         }
 
-        if (await AreEitherBlockedAsync(userId, targetUserId, cancellationToken))
+        if (target.FriendRequestPolicy == FriendRequestPolicy.Nobody ||
+            await AreEitherBlockedAsync(userId, targetUserId, cancellationToken))
         {
             return new SendFriendRequestResult(SendFriendRequestStatus.Blocked, null);
         }
@@ -263,6 +406,7 @@ public sealed class FriendService(
             return new SendFriendRequestResult(SendFriendRequestStatus.AlreadyConnected, null);
         }
 
+        var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
         var request = new FriendConnection
         {
             LowerUserId = lowerUserId,
@@ -270,9 +414,24 @@ public sealed class FriendService(
             RequesterUserId = userId,
             RecipientUserId = targetUserId,
             Status = FriendConnectionStatus.Pending,
-            CreatedAtUtc = timeProvider.GetUtcNow().UtcDateTime
+            CreatedAtUtc = nowUtc
         };
         dbContext.FriendConnections.Add(request);
+
+        var requesterName = await dbContext.Users
+            .AsNoTracking()
+            .Where(user => user.Id == userId)
+            .Select(user => user.PlayerName)
+            .SingleOrDefaultAsync(cancellationToken) ?? "Um jogador";
+        dbContext.UserNotifications.Add(new UserNotification
+        {
+            UserId = targetUserId,
+            Type = NotificationType.FriendRequest,
+            Title = "Nova solicitação de amizade",
+            Body = $"{requesterName} enviou um pedido de amizade.",
+            ActionPath = "/amigos",
+            CreatedAtUtc = nowUtc
+        });
 
         try
         {
@@ -342,15 +501,44 @@ public sealed class FriendService(
 
         request.Status = FriendConnectionStatus.Accepted;
         request.RespondedAtUtc = respondedAtUtc;
-        var playerName = await dbContext.Users
+        var playerNames = await dbContext.Users
             .AsNoTracking()
-            .Where(user => user.Id == request.RequesterUserId)
-            .Select(user => user.PlayerName)
-            .SingleOrDefaultAsync(cancellationToken);
+            .Where(user => user.Id == request.RequesterUserId || user.Id == userId)
+            .Select(user => new { user.Id, user.PlayerName })
+            .ToDictionaryAsync(user => user.Id, cancellationToken);
 
-        return playerName is null
-            ? null
-            : ToRequestResponse(request, request.RequesterUserId, playerName);
+        var accepterName = playerNames.TryGetValue(userId, out var accepter) && !string.IsNullOrWhiteSpace(accepter.PlayerName)
+            ? accepter.PlayerName
+            : "Um jogador";
+        dbContext.UserNotifications.Add(new UserNotification
+        {
+            UserId = request.RequesterUserId,
+            Type = NotificationType.FriendAccepted,
+            Title = "Amizade confirmada",
+            Body = $"{accepterName} aceitou seu pedido de amizade.",
+            ActionPath = "/amigos",
+            CreatedAtUtc = respondedAtUtc
+        });
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        await PlatformAchievementTracker.TryIncrementAsync(
+            dbContext,
+            userId,
+            "FRIEND_CIRCLE",
+            1,
+            respondedAtUtc,
+            cancellationToken);
+        await PlatformAchievementTracker.TryIncrementAsync(
+            dbContext,
+            request.RequesterUserId,
+            "FRIEND_CIRCLE",
+            1,
+            respondedAtUtc,
+            cancellationToken);
+
+        return playerNames.TryGetValue(request.RequesterUserId, out var requester) && !string.IsNullOrWhiteSpace(requester.PlayerName)
+            ? ToRequestResponse(request, request.RequesterUserId, requester.PlayerName)
+            : null;
     }
 
     public async Task<bool> DeclineRequestAsync(
@@ -552,8 +740,8 @@ public sealed class FriendService(
         var userIds = requests.Select(request => request.UserId).Distinct().ToArray();
         var playerNames = await dbContext.Users
             .AsNoTracking()
-            .Where(user => userIds.Contains(user.Id))
-            .Select(user => new { user.Id, user.PlayerName })
+            .Where(user => userIds.Contains(user.Id) && user.DeactivatedAtUtc == null)
+            .Select(user => new { user.Id, user.PlayerName, user.ProfileIconId })
             .ToDictionaryAsync(user => user.Id, cancellationToken);
 
         return requests
@@ -563,10 +751,26 @@ public sealed class FriendService(
                 request.UserId,
                 playerNames[request.UserId].PlayerName ?? string.Empty,
                 ToApiStatus(request.Status),
-                AsUtcOffset(request.CreatedAtUtc)))
+                AsUtcOffset(request.CreatedAtUtc),
+                playerNames[request.UserId].ProfileIconId))
             .OrderByDescending(request => request.CreatedAtUtc)
             .ToArray();
     }
+
+    private static PlayerProfileResponse ToPlayerProfileResponse(ApplicationUser user) =>
+        new(
+            user.Id,
+            user.PlayerName,
+            user.ProfileIconId,
+            user.Bio,
+            user.BannerThemeId,
+            user.PlatformLevel,
+            user.PlatformExperience,
+            user.ProfileVisibility,
+            user.LibraryVisibility,
+            user.InventoryVisibility,
+            user.FriendRequestPolicy,
+            user.PreferredLanguage);
 
     private Task<bool> AreEitherBlockedAsync(
         Guid firstUserId,

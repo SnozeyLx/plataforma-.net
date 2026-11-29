@@ -12,6 +12,7 @@ using MailKit.Net.Smtp;
 using Plataforma.AuthApi.Configuration;
 using Plataforma.AuthApi.Contracts;
 using Plataforma.AuthApi.Services;
+using Plataforma.Database;
 using Plataforma.Database.Identity;
 
 namespace Plataforma.AuthApi.Endpoints;
@@ -95,6 +96,46 @@ public static class AuthEndpoints
             .Produces<CurrentUserResponse>()
             .ProducesProblem(StatusCodes.Status401Unauthorized);
 
+        group.MapPut("/password", ChangePasswordAsync)
+            .WithName("ChangePassword")
+            .WithSummary("Change password while logged in")
+            .RequireAuthorization()
+            .RequireRateLimiting("strict")
+            .Accepts<ChangePasswordRequest>("application/json")
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesValidationProblem()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized);
+
+        group.MapGet("/sessions", GetSessionsAsync)
+            .WithName("GetActiveSessions")
+            .WithSummary("List active device sessions")
+            .RequireAuthorization()
+            .Produces<IReadOnlyList<SessionInfoResponse>>();
+
+        group.MapDelete("/sessions/others", RevokeOtherSessionsAsync)
+            .WithName("RevokeOtherSessions")
+            .WithSummary("Revoke all active sessions except the current one")
+            .RequireAuthorization()
+            .Produces(StatusCodes.Status204NoContent);
+
+        group.MapDelete("/sessions/{familyId:guid}", RevokeSessionAsync)
+            .WithName("RevokeSessionByFamily")
+            .WithSummary("Revoke a specific device session")
+            .RequireAuthorization()
+            .Produces(StatusCodes.Status204NoContent)
+            .Produces(StatusCodes.Status404NotFound);
+
+        group.MapPost("/account/deactivate", DeactivateAccountAsync)
+            .WithName("DeactivateAccount")
+            .WithSummary("Deactivate the authenticated account (LGPD)")
+            .RequireAuthorization()
+            .RequireRateLimiting("strict")
+            .Accepts<DeactivateAccountRequest>("application/json")
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesValidationProblem()
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
         return group;
     }
 
@@ -102,6 +143,8 @@ public static class AuthEndpoints
         RegisterRequest? request,
         UserManager<ApplicationUser> userManager,
         IFriendService friendService,
+        PlatformDbContext dbContext,
+        TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
         if (request is null)
@@ -110,6 +153,12 @@ public static class AuthEndpoints
         }
 
         var validationErrors = EndpointRequestValidation.Validate(request);
+        if (request.AcceptTerms == false)
+        {
+            validationErrors[nameof(request.AcceptTerms)] =
+                ["É necessário aceitar os Termos de Uso e a Política de Privacidade."];
+        }
+
         if (validationErrors.Count > 0)
         {
             return Results.ValidationProblem(validationErrors);
@@ -133,7 +182,8 @@ public static class AuthEndpoints
             UserName = email,
             Email = email,
             PlayerName = playerName,
-            NormalizedPlayerName = normalizedPlayerName
+            NormalizedPlayerName = normalizedPlayerName,
+            AcceptedTermsAtUtc = timeProvider.GetUtcNow().UtcDateTime
         };
         IdentityResult result;
         try
@@ -157,6 +207,13 @@ public static class AuthEndpoints
 
         if (result.Succeeded)
         {
+            await PlatformAchievementTracker.TryIncrementAsync(
+                dbContext,
+                user.Id,
+                "FIRST_SPARK",
+                1,
+                timeProvider.GetUtcNow().UtcDateTime,
+                cancellationToken);
             return Results.Json(
                 new RegisterResponse(user.Id, user.Email!, user.PlayerName!),
                 statusCode: StatusCodes.Status201Created);
@@ -179,6 +236,7 @@ public static class AuthEndpoints
 
     private static async Task<IResult> LoginAsync(
         LoginRequest? request,
+        HttpContext httpContext,
         UserManager<ApplicationUser> userManager,
         SignInManager<ApplicationUser> signInManager,
         ITokenService tokenService,
@@ -203,6 +261,13 @@ public static class AuthEndpoints
                 statusCode: StatusCodes.Status401Unauthorized);
         }
 
+        if (user.DeactivatedAtUtc is not null)
+        {
+            return Results.Problem(
+                title: "This account has been deactivated.",
+                statusCode: StatusCodes.Status403Forbidden);
+        }
+
         var signInResult = await signInManager.CheckPasswordSignInAsync(
             user,
             request.Password,
@@ -214,7 +279,14 @@ public static class AuthEndpoints
                 statusCode: StatusCodes.Status401Unauthorized);
         }
 
-        var tokens = await tokenService.CreateTokenPairAsync(user, cancellationToken);
+        var deviceName = !string.IsNullOrWhiteSpace(request.DeviceName)
+            ? request.DeviceName
+            : httpContext.Request.Headers.UserAgent.ToString();
+        var tokens = await tokenService.CreateTokenPairAsync(
+            user,
+            cancellationToken,
+            request.ClientPlatform,
+            deviceName);
         return Results.Ok(tokens);
     }
 
@@ -418,6 +490,157 @@ public static class AuthEndpoints
             userId,
             email ?? string.Empty,
             string.IsNullOrWhiteSpace(playerName) ? null : playerName));
+    }
+
+    private static async Task<IResult> ChangePasswordAsync(
+        ChangePasswordRequest? request,
+        ClaimsPrincipal principal,
+        UserManager<ApplicationUser> userManager,
+        ITokenService tokenService,
+        CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var userId))
+        {
+            return Results.Unauthorized();
+        }
+
+        if (request is null)
+        {
+            return MissingRequestBody();
+        }
+
+        var validationErrors = EndpointRequestValidation.Validate(request);
+        if (validationErrors.Count > 0)
+        {
+            return Results.ValidationProblem(validationErrors);
+        }
+
+        var user = await userManager.FindByIdAsync(userId.ToString("D"));
+        if (user is null || user.DeactivatedAtUtc is not null)
+        {
+            return Results.Unauthorized();
+        }
+
+        var result = await userManager.ChangePasswordAsync(
+            user,
+            request.CurrentPassword,
+            request.NewPassword);
+        if (!result.Succeeded)
+        {
+            if (result.Errors.Any(error => error.Code == "PasswordMismatch"))
+            {
+                return Results.Problem(
+                    title: "A senha atual informada está incorreta.",
+                    statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            var identityErrors = result.Errors
+                .GroupBy(error => error.Code)
+                .ToDictionary(
+                    group => group.Key,
+                    group => group.Select(error => error.Description).ToArray());
+            return Results.ValidationProblem(identityErrors);
+        }
+
+        if (request.RevokeOtherSessions)
+        {
+            await tokenService.RevokeOtherSessionsAsync(
+                user.Id,
+                request.CurrentRefreshToken,
+                cancellationToken);
+        }
+
+        return Results.NoContent();
+    }
+
+    private static async Task<IResult> GetSessionsAsync(
+        ClaimsPrincipal principal,
+        ITokenService tokenService,
+        CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var userId))
+        {
+            return Results.Unauthorized();
+        }
+
+        var sessions = await tokenService.GetActiveSessionsAsync(userId, cancellationToken);
+        return Results.Ok(sessions);
+    }
+
+    private static async Task<IResult> RevokeSessionAsync(
+        Guid familyId,
+        ClaimsPrincipal principal,
+        ITokenService tokenService,
+        CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var userId))
+        {
+            return Results.Unauthorized();
+        }
+
+        var revoked = await tokenService.RevokeSessionFamilyAsync(userId, familyId, cancellationToken);
+        return revoked ? Results.NoContent() : Results.NotFound();
+    }
+
+    private static async Task<IResult> RevokeOtherSessionsAsync(
+        string? keepRefreshToken,
+        ClaimsPrincipal principal,
+        ITokenService tokenService,
+        CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var userId))
+        {
+            return Results.Unauthorized();
+        }
+
+        await tokenService.RevokeOtherSessionsAsync(userId, keepRefreshToken, cancellationToken);
+        return Results.NoContent();
+    }
+
+    private static async Task<IResult> DeactivateAccountAsync(
+        DeactivateAccountRequest? request,
+        ClaimsPrincipal principal,
+        UserManager<ApplicationUser> userManager,
+        ITokenService tokenService,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var userId))
+        {
+            return Results.Unauthorized();
+        }
+
+        if (request is null)
+        {
+            return MissingRequestBody();
+        }
+
+        var validationErrors = EndpointRequestValidation.Validate(request);
+        if (validationErrors.Count > 0)
+        {
+            return Results.ValidationProblem(validationErrors);
+        }
+
+        var user = await userManager.FindByIdAsync(userId.ToString("D"));
+        if (user is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!await userManager.CheckPasswordAsync(user, request.CurrentPassword))
+        {
+            return Results.Problem(
+                title: "A senha atual informada está incorreta.",
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        user.DeactivatedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
+        user.LockoutEnabled = true;
+        user.LockoutEnd = DateTimeOffset.MaxValue;
+        await userManager.UpdateAsync(user);
+        await tokenService.RevokeAllRefreshTokensAsync(user.Id, cancellationToken);
+
+        return Results.NoContent();
     }
 
     private static IResult MissingRequestBody() =>

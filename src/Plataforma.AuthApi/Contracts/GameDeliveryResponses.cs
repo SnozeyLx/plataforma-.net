@@ -11,7 +11,13 @@ public sealed record GameLibraryItemResponse(
     DateTimeOffset? GrantedAtUtc,
     bool WindowsBuildAvailable,
     bool WebGlBuildAvailable,
-    bool LauncherDownloadAvailable);
+    bool LauncherDownloadAvailable,
+    bool IsFavorite = false,
+    string? LastLaunchedPlatform = null,
+    string? IconUrl = null,
+    string? LatestVersion = null,
+    string? StudioName = null,
+    string? StudioSlug = null);
 
 /// <summary>
 /// Contains a short-lived URL for an owned game's published build.

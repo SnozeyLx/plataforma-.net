@@ -63,6 +63,36 @@ public sealed class PlatformDbContext(
     /// </summary>
     public DbSet<FriendMessage> FriendMessages => Set<FriendMessage>();
 
+    /// <summary>
+    /// Gets producer studios registered on the platform.
+    /// </summary>
+    public DbSet<Studio> Studios => Set<Studio>();
+
+    /// <summary>
+    /// Gets players following producer studios.
+    /// </summary>
+    public DbSet<StudioFollower> StudioFollowers => Set<StudioFollower>();
+
+    /// <summary>
+    /// Gets games saved on players' wishlists.
+    /// </summary>
+    public DbSet<WishlistItem> WishlistItems => Set<WishlistItem>();
+
+    /// <summary>
+    /// Gets platform-wide milestone achievement definitions.
+    /// </summary>
+    public DbSet<PlatformAchievement> PlatformAchievements => Set<PlatformAchievement>();
+
+    /// <summary>
+    /// Gets player progress and unlocks for platform-wide achievements.
+    /// </summary>
+    public DbSet<UserPlatformAchievement> UserPlatformAchievements => Set<UserPlatformAchievement>();
+
+    /// <summary>
+    /// Gets persisted user notifications.
+    /// </summary>
+    public DbSet<UserNotification> UserNotifications => Set<UserNotification>();
+
     /// <inheritdoc />
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -80,6 +110,36 @@ public sealed class PlatformDbContext(
                 .HasMaxLength(24);
             entity.Property(user => user.ProfileIconId)
                 .HasDefaultValue(1);
+            entity.Property(user => user.Bio)
+                .HasMaxLength(280);
+            entity.Property(user => user.BannerThemeId)
+                .HasDefaultValue(1);
+            entity.Property(user => user.PlatformLevel)
+                .HasDefaultValue(1);
+            entity.Property(user => user.ProfileVisibility)
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .HasDefaultValue(ProfileVisibilityScope.Public)
+                .IsRequired();
+            entity.Property(user => user.LibraryVisibility)
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .HasDefaultValue(ProfileVisibilityScope.FriendsOnly)
+                .IsRequired();
+            entity.Property(user => user.InventoryVisibility)
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .HasDefaultValue(ProfileVisibilityScope.FriendsOnly)
+                .IsRequired();
+            entity.Property(user => user.FriendRequestPolicy)
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .HasDefaultValue(FriendRequestPolicy.Everyone)
+                .IsRequired();
+            entity.Property(user => user.PreferredLanguage)
+                .HasMaxLength(16)
+                .HasDefaultValue("pt-BR")
+                .IsRequired();
             entity.HasIndex(user => user.NormalizedPlayerName)
                 .IsUnique();
         });
@@ -97,11 +157,53 @@ public sealed class PlatformDbContext(
             entity.Property(token => token.ConcurrencyStamp)
                 .HasMaxLength(32)
                 .IsConcurrencyToken();
+            entity.Property(token => token.DeviceName)
+                .HasMaxLength(120);
+            entity.Property(token => token.ClientPlatform)
+                .HasMaxLength(24)
+                .HasDefaultValue("Web")
+                .IsRequired();
             entity.HasIndex(token => new { token.FamilyId, token.RevokedAtUtc });
+            entity.HasIndex(token => new { token.UserId, token.RevokedAtUtc, token.ExpiresAtUtc });
             entity.HasOne(token => token.User)
                 .WithMany()
                 .HasForeignKey(token => token.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<Studio>(entity =>
+        {
+            entity.HasKey(studio => studio.Id);
+            entity.Property(studio => studio.Name)
+                .HasMaxLength(120)
+                .IsRequired();
+            entity.Property(studio => studio.Slug)
+                .HasMaxLength(80)
+                .IsRequired();
+            entity.HasIndex(studio => studio.Slug)
+                .IsUnique();
+            entity.Property(studio => studio.Description)
+                .HasMaxLength(2000);
+            entity.Property(studio => studio.LogoUrl)
+                .HasMaxLength(2048);
+            entity.Property(studio => studio.BannerUrl)
+                .HasMaxLength(2048);
+            entity.Property(studio => studio.WebsiteUrl)
+                .HasMaxLength(2048);
+        });
+
+        builder.Entity<StudioFollower>(entity =>
+        {
+            entity.HasKey(follower => new { follower.UserId, follower.StudioId });
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(follower => follower.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<Studio>()
+                .WithMany()
+                .HasForeignKey(follower => follower.StudioId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(follower => follower.StudioId);
         });
 
         builder.Entity<Game>(entity =>
@@ -119,11 +221,37 @@ public sealed class PlatformDbContext(
                 .HasMaxLength(2000);
             entity.Property(game => game.IconUrl)
                 .HasMaxLength(2048);
+            entity.Property(game => game.Tagline)
+                .HasMaxLength(200);
+            entity.Property(game => game.Category)
+                .HasMaxLength(60)
+                .HasDefaultValue("Ação")
+                .IsRequired();
+            entity.Property(game => game.BannerUrl)
+                .HasMaxLength(2048);
+            entity.Property(game => game.TrailerUrl)
+                .HasMaxLength(2048);
+            entity.Property(game => game.ScreenshotsJson)
+                .HasColumnType("json");
+            entity.Property(game => game.MinRequirementsJson)
+                .HasColumnType("json");
+            entity.Property(game => game.RecRequirementsJson)
+                .HasColumnType("json");
+            entity.Property(game => game.LatestVersion)
+                .HasMaxLength(32);
+            entity.Property(game => game.ChangelogJson)
+                .HasColumnType("json");
             entity.Property(game => game.Status)
                 .HasConversion<string>()
                 .HasMaxLength(16)
                 .IsRequired();
+            entity.HasOne<Studio>()
+                .WithMany()
+                .HasForeignKey(game => game.StudioId)
+                .OnDelete(DeleteBehavior.SetNull);
             entity.HasIndex(game => new { game.Status, game.Name });
+            entity.HasIndex(game => new { game.StudioId, game.Status });
+            entity.HasIndex(game => new { game.Status, game.IsFeatured });
         });
 
         builder.Entity<GameEntitlement>(entity =>
@@ -132,6 +260,8 @@ public sealed class PlatformDbContext(
             entity.Property(entitlement => entitlement.GrantType)
                 .HasMaxLength(24)
                 .IsRequired();
+            entity.Property(entitlement => entitlement.LastLaunchedPlatform)
+                .HasMaxLength(24);
             entity.HasOne<ApplicationUser>()
                 .WithMany()
                 .HasForeignKey(entitlement => entitlement.UserId)
@@ -141,6 +271,22 @@ public sealed class PlatformDbContext(
                 .HasForeignKey(entitlement => entitlement.GameId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(entitlement => new { entitlement.GameId, entitlement.GrantedAtUtc });
+        });
+
+        builder.Entity<WishlistItem>(entity =>
+        {
+            entity.HasKey(item => new { item.UserId, item.GameId });
+            entity.Property(item => item.NotifyOnDiscount)
+                .HasDefaultValue(true);
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(item => item.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<Game>()
+                .WithMany()
+                .HasForeignKey(item => item.GameId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(item => new { item.GameId, item.AddedAtUtc });
         });
 
         builder.Entity<GamePlayerProgress>(entity =>
@@ -276,6 +422,11 @@ public sealed class PlatformDbContext(
                 message.SenderUserId,
                 message.CreatedAtUtc
             });
+            entity.HasIndex(message => new
+            {
+                message.RecipientUserId,
+                message.ReadAtUtc
+            });
             entity.HasOne<ApplicationUser>()
                 .WithMany()
                 .HasForeignKey(message => message.SenderUserId)
@@ -284,6 +435,65 @@ public sealed class PlatformDbContext(
                 .WithMany()
                 .HasForeignKey(message => message.RecipientUserId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<PlatformAchievement>(entity =>
+        {
+            entity.HasKey(achievement => achievement.Id);
+            entity.Property(achievement => achievement.Code)
+                .HasMaxLength(64)
+                .IsRequired();
+            entity.HasIndex(achievement => achievement.Code)
+                .IsUnique();
+            entity.Property(achievement => achievement.Name)
+                .HasMaxLength(120)
+                .IsRequired();
+            entity.Property(achievement => achievement.Description)
+                .HasMaxLength(500);
+            entity.Property(achievement => achievement.BadgeIconKey)
+                .HasMaxLength(64)
+                .HasDefaultValue("ember")
+                .IsRequired();
+            entity.Property(achievement => achievement.Status)
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .IsRequired();
+        });
+
+        builder.Entity<UserPlatformAchievement>(entity =>
+        {
+            entity.HasKey(progress => new { progress.UserId, progress.PlatformAchievementId });
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(progress => progress.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<PlatformAchievement>()
+                .WithMany()
+                .HasForeignKey(progress => progress.PlatformAchievementId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(progress => new { progress.PlatformAchievementId, progress.CompletedAtUtc });
+        });
+
+        builder.Entity<UserNotification>(entity =>
+        {
+            entity.HasKey(notification => notification.Id);
+            entity.Property(notification => notification.Type)
+                .HasConversion<string>()
+                .HasMaxLength(32)
+                .IsRequired();
+            entity.Property(notification => notification.Title)
+                .HasMaxLength(160)
+                .IsRequired();
+            entity.Property(notification => notification.Body)
+                .HasMaxLength(500)
+                .IsRequired();
+            entity.Property(notification => notification.ActionPath)
+                .HasMaxLength(512);
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(notification => notification.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(notification => new { notification.UserId, notification.ReadAtUtc, notification.CreatedAtUtc });
         });
     }
 }

@@ -1,3 +1,10 @@
+import type {
+  MarketItemPreview,
+  StoreGameCard,
+  StoreGameDetail,
+  StudioDetail,
+} from "@/lib/platform-types";
+
 export type GamePlatform = "webgl" | "pc" | "mobile";
 
 export interface StoreProduct {
@@ -14,9 +21,11 @@ export interface StoreProduct {
 export interface StoreGame extends StoreProduct {
   slug: string;
   developer: string;
+  studioSlug: string;
   about: string;
   availablePlatforms: GamePlatform[];
   sandboxAccess?: boolean;
+  discountPercent?: number;
 }
 
 export const games: StoreGame[] = [
@@ -31,7 +40,8 @@ export const games: StoreGame[] = [
     image: "/store/dash-and-crash.svg",
     category: "Corrida",
     badge: "ACESSO DE TESTE",
-    developer: "Dash & Crash",
+    developer: "Vertex Lab Studio",
+    studioSlug: "vertex-lab",
     availablePlatforms: ["webgl", "pc"],
     sandboxAccess: true,
   },
@@ -47,7 +57,9 @@ export const games: StoreGame[] = [
     category: "Corrida",
     badge: "DESTAQUE",
     developer: "Estúdio Horizonte",
+    studioSlug: "estudio-horizonte",
     availablePlatforms: ["webgl", "pc"],
+    discountPercent: 20,
   },
   {
     id: "game-ecos-de-arken",
@@ -55,11 +67,12 @@ export const games: StoreGame[] = [
     title: "Ecos de Arken",
     description: "Explore ruínas antigas em uma aventura fantástica.",
     about:
-      "Atravesse ruínas, descubra histórias esquecidas e prepare-se para uma aventura fantástica. Esta página usa conteúdo fictício para demonstrar a futura biblioteca de jogos.",
+      "Atravesse ruínas, descubra histórias esquecidas e prepare-se para uma aventura fantástica. Esta página usa conteúdo de catálogo para demonstrar a biblioteca de jogos.",
     price: 119.9,
     image: "/store/game-ecos-de-arken.svg",
     category: "Aventura",
     developer: "Estúdio Raiz",
+    studioSlug: "estudio-raiz",
     availablePlatforms: ["pc", "mobile"],
   },
   {
@@ -68,12 +81,13 @@ export const games: StoreGame[] = [
     title: "Protocolo Eclipse",
     description: "Estratégia e ação em uma colônia distante.",
     about:
-      "Coordene sua equipe em missões táticas por uma colônia distante. Explore o protótipo de apresentação multiplataforma com opções fictícias de build.",
+      "Coordene sua equipe em missões táticas por uma colônia distante. Explore uma aventura multiplataforma com WebGL e versão PC.",
     price: 89.9,
     image: "/store/game-protocolo-eclipse.svg",
     category: "Ação",
     badge: "NOVO",
     developer: "Estúdio Órbita",
+    studioSlug: "estudio-orbita",
     availablePlatforms: ["webgl", "pc", "mobile"],
   },
   {
@@ -86,8 +100,10 @@ export const games: StoreGame[] = [
     price: 99.9,
     image: "/store/game-fronteira-neon.svg",
     category: "Aventura",
-    developer: "Estúdio Prisma",
+    developer: "Vertex Lab Studio",
+    studioSlug: "vertex-lab",
     availablePlatforms: ["webgl"],
+    discountPercent: 25,
   },
 ];
 
@@ -132,3 +148,159 @@ const currency = new Intl.NumberFormat("pt-BR", {
 export function formatPrice(price: number): string {
   return currency.format(price);
 }
+
+export function formatPriceCents(priceCents: number, discountPercent = 0): string {
+  if (priceCents <= 0) {
+    return "Gratuito";
+  }
+  const finalCents =
+    discountPercent > 0
+      ? Math.round(priceCents * (1 - discountPercent / 100))
+      : priceCents;
+  return currency.format(finalCents / 100);
+}
+
+export function toStoreGameCard(game: StoreGame): StoreGameCard {
+  return {
+    slug: game.slug,
+    title: game.title,
+    tagline: game.description,
+    category: game.category,
+    priceCents: Math.round(game.price * 100),
+    discountPercent: game.discountPercent ?? 0,
+    iconUrl: game.image,
+    bannerUrl: game.image,
+    supportsWebGl: game.availablePlatforms.includes("webgl"),
+    supportsWindows: game.availablePlatforms.includes("pc"),
+    supportsMobile: game.availablePlatforms.includes("mobile"),
+    isFeatured: game.badge === "DESTAQUE" || game.slug === "dash-and-crash",
+    studio: {
+      studioId: game.studioSlug,
+      name: game.developer,
+      slug: game.studioSlug,
+      logoUrl: null,
+      isVerified: game.studioSlug === "vertex-lab",
+    },
+    isOwned: Boolean(game.sandboxAccess),
+    isWishlisted: false,
+  };
+}
+
+export function toFallbackGameDetail(slug: string): StoreGameDetail | null {
+  const game = games.find((entry) => entry.slug === slug);
+  if (!game) {
+    return null;
+  }
+  const card = toStoreGameCard(game);
+  return {
+    slug: game.slug,
+    title: game.title,
+    tagline: game.description,
+    description: game.about,
+    category: game.category,
+    priceCents: card.priceCents,
+    discountPercent: card.discountPercent,
+    iconUrl: game.image,
+    bannerUrl: game.image,
+    trailerUrl: null,
+    screenshotsJson: JSON.stringify([game.image]),
+    minRequirementsJson: JSON.stringify({
+      os: "Windows 10 64-bit / Navegador WebGL2",
+      cpu: "Dual Core 2.4 GHz",
+      ram: "4 GB RAM",
+      gpu: "Compatível com WebGL2 / DirectX 11",
+      storage: "2 GB disponíveis",
+    }),
+    recRequirementsJson: JSON.stringify({
+      os: "Windows 11 64-bit / Chrome ou Edge atualizados",
+      cpu: "Quad Core 3.2 GHz",
+      ram: "8 GB RAM",
+      gpu: "GTX 1060 / Radeon RX 580",
+      storage: "4 GB SSD",
+    }),
+    latestVersion: "v0.14",
+    changelogJson: JSON.stringify([
+      {
+        version: "v0.14",
+        date: "2026-11",
+        highlights: [
+          "Suporte completo a partida direto no navegador",
+          "Melhorias de desempenho e estabilidade nas pistas",
+        ],
+      },
+    ]),
+    releaseDateUtc: null,
+    supportsWebGl: card.supportsWebGl,
+    supportsWindows: card.supportsWindows,
+    supportsMobile: card.supportsMobile,
+    isOwned: card.isOwned,
+    isWishlisted: false,
+    isFavorite: false,
+    webGlBuildAvailable: card.supportsWebGl,
+    windowsBuildAvailable: card.supportsWindows,
+    studio: card.studio,
+  };
+}
+
+export function getFallbackStudio(slug: string): StudioDetail | null {
+  const studioGames = games
+    .filter((entry) => entry.studioSlug === slug)
+    .map(toStoreGameCard);
+  if (studioGames.length === 0) {
+    return null;
+  }
+  const studioInfo = studioGames[0].studio!;
+  return {
+    studioId: studioInfo.studioId,
+    name: studioInfo.name,
+    slug: studioInfo.slug,
+    description:
+      "Estúdio parceiro da plataforma ON FIRE com foco em jogos arcade instantâneos via WebGL e builds dedicados para PC.",
+    logoUrl: null,
+    bannerUrl: studioGames[0].bannerUrl,
+    websiteUrl: null,
+    isVerified: studioInfo.isVerified,
+    followerCount: 14280,
+    isFollowing: false,
+    games: studioGames,
+  };
+}
+
+export const marketPreviewItems: MarketItemPreview[] = [
+  {
+    id: "mkt-turbo-nitro",
+    name: "Turbo Nitro Dourado",
+    gameTitle: "Dash & Crash",
+    rarity: "Épico",
+    priceCents: 2400,
+    change7dPercent: 18,
+    ownedCount: 2,
+  },
+  {
+    id: "mkt-pintura-cobalt",
+    name: "Pintura Cobalt Neon",
+    gameTitle: "Circuito Celeste",
+    rarity: "Raro",
+    priceCents: 1850,
+    change7dPercent: 9,
+    ownedCount: 1,
+  },
+  {
+    id: "mkt-modulo-pulse",
+    name: "Módulo Pulse",
+    gameTitle: "Protocolo Eclipse",
+    rarity: "Comum",
+    priceCents: 1290,
+    change7dPercent: -3,
+    ownedCount: 0,
+  },
+  {
+    id: "mkt-rastro-estelar",
+    name: "Rastro Estelar",
+    gameTitle: "Fronteira Neon",
+    rarity: "Raro",
+    priceCents: 1590,
+    change7dPercent: 14,
+    ownedCount: 1,
+  },
+];

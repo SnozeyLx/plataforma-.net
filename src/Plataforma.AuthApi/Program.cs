@@ -158,10 +158,12 @@ builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationSc
     });
 builder.Services.AddAuthorization();
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<IPlayerPresenceTracker, PlayerPresenceTracker>();
 builder.Services.AddScoped<ITokenService, TokenService>();
 builder.Services.AddScoped<IFriendService, FriendService>();
 builder.Services.AddScoped<IFriendChatService, FriendChatService>();
 builder.Services.AddScoped<IGameDeliveryService, GameDeliveryService>();
+builder.Services.AddScoped<IStoreCatalogService, StoreCatalogService>();
 builder.Services.AddScoped<IPasswordResetEmailSender, SmtpPasswordResetEmailSender>();
 
 var app = builder.Build();
@@ -191,6 +193,7 @@ app.MapProfileEndpoints();
 app.MapFriendEndpoints();
 app.MapFriendChatEndpoints();
 app.MapGameDeliveryEndpoints();
+app.MapStoreAndSocialFeatureEndpoints();
 app.MapHub<FriendChatHub>("/api/chat/hub").RequireAuthorization();
 
 app.Run();

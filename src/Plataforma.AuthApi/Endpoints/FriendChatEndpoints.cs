@@ -20,6 +20,11 @@ public static class FriendChatEndpoints
             .WithTags("Friend chat")
             .RequireAuthorization();
 
+        group.MapGet("/conversations", GetConversationsAsync)
+            .WithName("GetFriendChatConversations")
+            .WithSummary("List friend conversations with unread counts and latest message")
+            .Produces<IReadOnlyList<ChatConversationSummaryResponse>>();
+
         group.MapGet(
                 "/conversations/{friendUserId:guid}/messages",
                 GetMessagesAsync)
@@ -28,7 +33,45 @@ public static class FriendChatEndpoints
             .WithDescription("Only confirmed friends can read direct conversation history.")
             .Produces<ChatHistoryResponse>();
 
+        group.MapPost(
+                "/conversations/{friendUserId:guid}/read",
+                MarkConversationReadAsync)
+            .WithName("MarkFriendChatRead")
+            .WithSummary("Mark incoming messages from a friend as read")
+            .Produces<MarkConversationReadResponse>();
+
         return group;
+    }
+
+    private sealed record MarkConversationReadResponse(int MarkedCount);
+
+    private static async Task<Results<Ok<IReadOnlyList<ChatConversationSummaryResponse>>, UnauthorizedHttpResult>> GetConversationsAsync(
+        ClaimsPrincipal principal,
+        IFriendChatService chatService,
+        CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var userId))
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        var conversations = await chatService.GetConversationsAsync(userId, cancellationToken);
+        return TypedResults.Ok(conversations);
+    }
+
+    private static async Task<Results<Ok<MarkConversationReadResponse>, UnauthorizedHttpResult>> MarkConversationReadAsync(
+        Guid friendUserId,
+        ClaimsPrincipal principal,
+        IFriendChatService chatService,
+        CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var userId))
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        var count = await chatService.MarkAsReadAsync(userId, friendUserId, cancellationToken);
+        return TypedResults.Ok(new MarkConversationReadResponse(count));
     }
 
     private static async Task<Results<

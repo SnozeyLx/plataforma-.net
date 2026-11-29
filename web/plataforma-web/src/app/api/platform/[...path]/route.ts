@@ -69,6 +69,11 @@ async function proxyPlatformRequest(
     path[0] === "launcher" &&
     path[1] === "updates" &&
     publicLauncherUpdateChannels.has(path[2]);
+  const isOptionalAuthPublicGet =
+    method === "GET" &&
+    ((path[0] === "store" && (path.length === 2 || path.length === 3)) ||
+      (path[0] === "studios" && path.length === 2) ||
+      (path[0] === "players" && path.length === 2));
   if (
     method === "GET" &&
     (isPublicLauncherInstallerRequest || isPublicLauncherUpdateRequest)
@@ -83,6 +88,11 @@ async function proxyPlatformRequest(
   const refreshToken = cookieStore.get(refreshTokenCookie)?.value;
 
   if (!accessToken && !refreshToken) {
+    if (isOptionalAuthPublicGet) {
+      const upstream = await requestPlatformApi(apiPath, { method });
+      return upstream ? forwardResponse(upstream) : upstreamUnavailable();
+    }
+
     return NextResponse.json({ title: "Autenticação necessária." }, { status: 401 });
   }
 

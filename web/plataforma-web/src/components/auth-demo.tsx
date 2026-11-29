@@ -34,8 +34,8 @@ type AuthMode = "login" | "register";
 type ApiStatus = "checking" | "online" | "offline";
 
 const profileIconTemplates = Array.from(
-  { length: 8 },
-  (_, index) => `/profile-icons/avatar-${index + 1}.svg`,
+  { length: 16 },
+  (_, index) => `/profile-icons/avatar-${index + 1}.webp`,
 );
 
 function getErrorMessage(problem: ApiProblem | null, fallback: string): string {
@@ -737,7 +737,7 @@ export function AuthDemo() {
               <div>
                 <span className="form-label">Ícone do perfil</span>
                 <div className="profile-icon-grid" role="radiogroup" aria-label="Ícones do perfil">
-                  {[1, 2, 3, 4, 5, 6, 7, 8].map((iconId) => (
+                  {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].map((iconId) => (
                     <button
                       key={iconId}
                       className={`profile-icon-option ${profileIconDraft === iconId ? "selected" : ""}`}

@@ -227,6 +227,17 @@ export function PlatformDrawers() {
     }
   }
 
+  useEffect(() => {
+    if (activeDrawer === "none") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setActiveDrawer("none");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeDrawer, setActiveDrawer]);
+
   if (activeDrawer === "none") return null;
 
   const cartTotalCents = cart.reduce((acc, item) => {
@@ -393,7 +404,9 @@ export function PlatformDrawers() {
                   onClick={() => openModal({ kind: "checkout" })}
                   className="w-full rounded-xl bg-orange-500 py-3 text-sm font-extrabold text-slate-950 hover:bg-orange-400"
                 >
-                  Finalizar Compra (Fase 2 · Pagamentos)
+                  {cartTotalCents <= 0
+                    ? "Finalizar Compra Gratuita (R$ 0,00)"
+                    : "Finalizar Compra"}
                 </button>
               </div>
             )}

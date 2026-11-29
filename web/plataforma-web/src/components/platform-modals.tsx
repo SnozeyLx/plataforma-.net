@@ -9,7 +9,8 @@ import {
   PASSWORD_REQUIREMENTS_HINT,
   validatePasswordComplexity,
 } from "@/lib/password-policy";
-import { apiFetch, resolveAvatarPath } from "@/lib/platform-api";
+import { apiFetch } from "@/lib/platform-api";
+import { AVATAR_CATALOG, getAvatarDefinition } from "@/lib/avatar-catalog";
 import type { SessionInfo } from "@/lib/platform-types";
 import { formatPriceCents } from "@/lib/store-catalog";
 
@@ -255,9 +256,15 @@ function PlatformModalBody() {
     return acc + net;
   }, 0);
 
+  const selectedAvatar = getAvatarDefinition(iconDraft);
+
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-[#111827] p-6 text-slate-100 shadow-2xl">
+      <div
+        className={`max-h-[92vh] w-full overflow-y-auto rounded-2xl border border-slate-700 bg-[#111827] p-6 text-slate-100 shadow-2xl ${
+          modal.kind === "avatar" ? "max-w-xl" : "max-w-lg"
+        }`}
+      >
         {/* MODAL 1: AVATAR PICKER & GAMERTAG */}
         {modal.kind === "avatar" && (
           <form onSubmit={handleSaveAvatar} className="space-y-4">
@@ -272,6 +279,36 @@ function PlatformModalBody() {
                 ✕
               </button>
             </div>
+            <div className="flex items-center gap-3.5 rounded-xl border border-slate-800 bg-[#0A0E17]/70 p-3">
+              <Image
+                src={selectedAvatar.src}
+                alt={selectedAvatar.name}
+                width={56}
+                height={56}
+                className="rounded-xl border border-sky-400/60"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-extrabold text-white">{selectedAvatar.name}</span>
+                  <span className="font-mono-num text-[10px] font-bold text-slate-400">
+                    #{String(selectedAvatar.id).padStart(2, "0")}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  Coleção Amigos Imaginários · WebP 512×512
+                </p>
+              </div>
+              <div className="flex flex-col items-center gap-1 text-[10px] text-slate-400">
+                <Image
+                  src={selectedAvatar.src}
+                  alt=""
+                  width={28}
+                  height={28}
+                  className="rounded-full border border-slate-700"
+                />
+                <span>28px</span>
+              </div>
+            </div>
             <div>
               <label className="mb-1.5 block text-xs font-semibold text-slate-300">
                 Gamertag (3–24 caracteres, letras, números ou _)
@@ -284,29 +321,37 @@ function PlatformModalBody() {
               />
             </div>
             <div>
-              <label className="mb-2 block text-xs font-semibold text-slate-300">
-                Ícone do Perfil
-              </label>
-              <div className="grid grid-cols-4 gap-3">
-                {[1, 2, 3, 4, 5, 6, 7, 8].map((id) => (
+              <div className="mb-2 flex items-center justify-between">
+                <label className="block text-xs font-semibold text-slate-300">
+                  Ícone do Perfil (16 opções)
+                </label>
+                <span className="text-[11px] text-slate-400">
+                  Selecionado: #{String(selectedAvatar.id).padStart(2, "0")} {selectedAvatar.name}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-2.5">
+                {AVATAR_CATALOG.map((avatar) => (
                   <button
-                    key={id}
+                    key={avatar.id}
                     type="button"
-                    onClick={() => setIconDraft(id)}
-                    className={`flex flex-col items-center gap-1 rounded-xl border p-2.5 transition ${
-                      iconDraft === id
-                        ? "border-orange-500 bg-orange-500/15"
+                    onClick={() => setIconDraft(avatar.id)}
+                    title={avatar.name}
+                    className={`flex flex-col items-center gap-1 rounded-xl border p-2 transition ${
+                      iconDraft === avatar.id
+                        ? "border-orange-500 bg-orange-500/15 ring-1 ring-orange-500/60"
                         : "border-slate-700 bg-[#162033] hover:border-slate-500"
                     }`}
                   >
                     <Image
-                      src={resolveAvatarPath(id)}
-                      alt={`Avatar #0${id}`}
-                      width={44}
-                      height={44}
+                      src={avatar.src}
+                      alt={avatar.name}
+                      width={48}
+                      height={48}
                       className="rounded-lg"
                     />
-                    <span className="text-[10px] font-bold text-slate-300">#0{id}</span>
+                    <span className="max-w-full truncate text-[10px] font-bold text-slate-200">
+                      {avatar.name}
+                    </span>
                   </button>
                 ))}
               </div>

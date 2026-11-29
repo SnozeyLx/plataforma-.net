@@ -137,13 +137,13 @@ public static class StoreAndSocialFeatureEndpoints
     private sealed record MarkNotificationsReadResponse(int MarkedCount);
 
     private static async Task<Ok<IReadOnlyList<StoreGameCardResponse>>> GetGamesAsync(
-        string? q,
-        string? category,
-        string? platform,
-        bool featuredOnly,
         ClaimsPrincipal principal,
         IStoreCatalogService storeService,
-        CancellationToken cancellationToken)
+        string? q = null,
+        string? category = null,
+        string? platform = null,
+        bool featuredOnly = false,
+        CancellationToken cancellationToken = default)
     {
         var games = await storeService.GetGamesAsync(
             TryGetUserId(principal),
@@ -292,10 +292,10 @@ public static class StoreAndSocialFeatureEndpoints
     }
 
     private static async Task<Results<Ok<NotificationFeedResponse>, UnauthorizedHttpResult>> GetNotificationsAsync(
-        int limit,
         ClaimsPrincipal principal,
         IStoreCatalogService storeService,
-        CancellationToken cancellationToken)
+        int limit = 20,
+        CancellationToken cancellationToken = default)
     {
         var userId = TryGetUserId(principal);
         if (!userId.HasValue)

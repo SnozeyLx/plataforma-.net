@@ -1,4 +1,5 @@
 import { translateApiProblem } from "@/lib/password-policy";
+import { getAvatarDefinition } from "@/lib/avatar-catalog";
 
 export interface ApiProblem {
   title?: string;
@@ -43,11 +44,7 @@ export async function apiFetch<T>(
 }
 
 export function resolveAvatarPath(profileIconId?: number | null): string {
-  const safeId =
-    typeof profileIconId === "number" && profileIconId >= 1 && profileIconId <= 8
-      ? profileIconId
-      : 1;
-  return `/profile-icons/avatar-${safeId}.svg`;
+  return getAvatarDefinition(profileIconId).src;
 }
 
 export const BANNER_THEMES = [

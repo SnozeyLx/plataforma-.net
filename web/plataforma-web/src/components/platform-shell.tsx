@@ -4,6 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { OnFireWordmark } from "@/components/onfire-wordmark";
 import { PlatformDrawers } from "@/components/platform-drawers";
 import { PlatformModals } from "@/components/platform-modals";
 import { usePlatform } from "@/components/platform-provider";
@@ -34,6 +35,8 @@ export function PlatformShell({ children }: { children: ReactNode }) {
     notifications,
     unreadChatCount,
     cart,
+    activeDrawer,
+    modal,
     toasts,
     dismissToast,
     setActiveDrawer,
@@ -106,20 +109,13 @@ export function PlatformShell({ children }: { children: ReactNode }) {
             <Link href={user ? "/" : "/entrar"} className="flex items-center gap-2.5">
               <Image
                 src="/on-fire-logo-v1.svg"
-                alt="ON FIRE"
+                alt="ONFIRE"
                 width={40}
                 height={40}
                 className="rounded-xl"
                 priority
               />
-              <div>
-                <span className="font-display block text-lg font-extrabold tracking-wide text-white">
-                  ON FIRE
-                </span>
-                <span className="block text-[10px] font-semibold tracking-wider text-sky-400">
-                  WEB · LAUNCHER · MOBILE
-                </span>
-              </div>
+              <OnFireWordmark />
             </Link>
 
             {user && (
@@ -233,10 +229,16 @@ export function PlatformShell({ children }: { children: ReactNode }) {
                   <span className="text-slate-400">▾</span>
                 </button>
                 {avatarMenuOpen && (
-                  <div
-                    onMouseLeave={() => setAvatarMenuOpen(false)}
-                    className="absolute right-0 mt-2 w-56 rounded-xl border border-slate-700 bg-[#111827] p-2 text-xs shadow-2xl"
-                  >
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={() => setAvatarMenuOpen(false)}
+                      aria-hidden="true"
+                    />
+                    <div
+                      onMouseLeave={() => setAvatarMenuOpen(false)}
+                      className="absolute right-0 z-50 mt-2 w-56 rounded-xl border border-slate-700 bg-[#111827] p-2 text-xs shadow-2xl"
+                    >
                     <div className="border-b border-slate-800 px-3 py-2">
                       <p className="font-bold text-white">
                         {profile?.playerName ?? "Configurar Gamertag"}
@@ -286,7 +288,8 @@ export function PlatformShell({ children }: { children: ReactNode }) {
                     >
                       Sair da Conta
                     </button>
-                  </div>
+                    </div>
+                  </>
                 )}
               </div>
             ) : (
@@ -344,7 +347,7 @@ export function PlatformShell({ children }: { children: ReactNode }) {
       <footer className="hidden border-t border-slate-800/80 bg-[#070A11] py-6 text-xs text-slate-400 md:block">
         <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-4 px-6">
           <div className="flex items-center gap-3">
-            <span className="font-display font-bold text-slate-200">ON FIRE</span>
+            <OnFireWordmark size="sm" />
             <span
               className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
                 apiOnline ? "bg-emerald-950 text-emerald-300" : "bg-amber-950 text-amber-300"
@@ -412,9 +415,19 @@ export function PlatformShell({ children }: { children: ReactNode }) {
         </div>
       )}
 
-      {/* TOASTS CANTO INFERIOR DIREITO */}
+      {/* TOASTS RESPONSIVOS (DESLOCA PARA A ESQUERDA QUANDO HÁ MODAL LATERAL ATIVO) */}
       {toasts.length > 0 && (
-        <div className="fixed bottom-16 right-4 z-[70] flex w-80 flex-col gap-2 md:bottom-5">
+        <div
+          className={`fixed z-[70] flex flex-col gap-2 transition-all duration-200 ${
+            activeDrawer !== "none"
+              ? "top-16 left-3 right-3 w-auto md:top-auto md:left-auto md:bottom-5 md:right-[452px] md:w-80"
+              : modal.kind !== "none"
+                ? "bottom-16 right-4 w-80 md:bottom-5 md:right-6"
+                : !cookiesAccepted
+                  ? "bottom-28 right-4 w-80 md:bottom-20 md:right-5"
+                  : "bottom-16 right-4 w-80 md:bottom-5 md:right-5"
+          }`}
+        >
           {toasts.map((toast) => (
             <div
               key={toast.id}

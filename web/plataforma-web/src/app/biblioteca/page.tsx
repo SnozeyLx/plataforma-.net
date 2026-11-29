@@ -14,7 +14,6 @@ export default function LibraryPage() {
   const [tab, setTab] = useState<LibraryTab>("all");
   const [items, setItems] = useState<GameLibraryItem[]>([]);
   const [loadedForUserId, setLoadedForUserId] = useState<string | null>(null);
-  const [isDownloadingPaused, setIsDownloadingPaused] = useState(false);
   const [launcherNeededSlug, setLauncherNeededSlug] = useState<string | null>(null);
 
   const loading = Boolean(user && loadedForUserId !== user.userId);
@@ -71,21 +70,6 @@ export default function LibraryPage() {
     tryOpenGameInLauncher(slug, () => {
       setLauncherNeededSlug(slug);
     });
-  }
-
-  async function handleDownloadWindows(slug: string) {
-    try {
-      const res = await apiFetch<{ url: string }>(
-        `/api/platform/games/${encodeURIComponent(slug)}/access?platform=windows`,
-      );
-      window.open(res.url, "_blank", "noopener,noreferrer");
-    } catch (err) {
-      pushToast({
-        title: "Build PC indisponível",
-        body: err instanceof Error ? err.message : undefined,
-        tone: "warning",
-      });
-    }
   }
 
   if (loadingAuth) {
@@ -152,42 +136,27 @@ export default function LibraryPage() {
       </div>
 
       {tab === "downloads" ? (
-        /* ABA DOWNLOADS LIMPA: SÓ %, QUANTO FALTA EM GB E TEMPO RESTANTE */
+        /* ABA DOWNLOADS LIMPA: GERENCIADA PELO LAUNCHER DESKTOP */
         <div className="space-y-4">
           <div className="rounded-2xl border border-sky-500/40 bg-[#111827] p-5">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <b className="font-display text-lg text-white">
-                  Launcher Windows · Gerenciador de Downloads
+                  ON FIRE Launcher · Gerenciador de Downloads PC
                 </b>
                 <p className="text-xs text-slate-400">
-                  No navegador os jogos abrem via WebGL sem download. Para instalar no PC, acompanhe
-                  aqui ou pelo Launcher Desktop.
+                  No navegador os jogos rodam direto em WebGL sem instalar nada. Para baixar e
+                  executar a versão Desktop (.exe), o download e o controle de versão acontecem dentro
+                  do ON FIRE Launcher.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsDownloadingPaused((cur) => !cur)}
-                className="rounded-xl border border-slate-700 bg-[#162033] px-4 py-2 text-xs font-bold text-slate-200"
+              <Link
+                href="/launcher"
+                className="rounded-xl bg-orange-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-orange-400"
               >
-                {isDownloadingPaused ? "Retomar Fila" : "Pausar Fila"}
-              </button>
+                Baixar ON FIRE Launcher
+              </Link>
             </div>
-
-            {items.length > 0 && (
-              <div className="mt-4 rounded-xl border border-slate-800 bg-[#162033] p-4">
-                <div className="flex items-center justify-between text-xs">
-                  <b className="text-white">{items[0].title}</b>
-                  <span className="font-mono-num font-bold text-emerald-400">100% · Pronto</span>
-                </div>
-                <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-800">
-                  <div className="h-full w-full bg-emerald-400" />
-                </div>
-                <p className="mt-2 text-[11px] text-slate-400">
-                  Faltam 0 GB · Pronto para jogar via WebGL ou Windows.
-                </p>
-              </div>
-            )}
           </div>
         </div>
       ) : loading ? (
@@ -258,22 +227,13 @@ export default function LibraryPage() {
               </div>
               {launcherNeededSlug === item.slug && (
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-[#0D1321] p-2.5 text-[11px] text-slate-300">
-                  <span>Não abriu? Instale o Launcher ou baixe direto:</span>
-                  <div className="flex gap-2">
-                    <Link
-                      href="/launcher"
-                      className="rounded-lg bg-orange-500 px-2.5 py-1 font-extrabold text-slate-950"
-                    >
-                      Baixar Launcher
-                    </Link>
-                    <button
-                      type="button"
-                      onClick={() => void handleDownloadWindows(item.slug)}
-                      className="rounded-lg border border-slate-700 px-2.5 py-1 font-bold text-slate-200"
-                    >
-                      .zip direto
-                    </button>
-                  </div>
+                  <span>O ON FIRE Launcher não respondeu. Instale para jogar no PC:</span>
+                  <Link
+                    href="/launcher"
+                    className="rounded-lg bg-orange-500 px-3 py-1 font-extrabold text-slate-950 hover:bg-orange-400"
+                  >
+                    Baixar Launcher
+                  </Link>
                 </div>
               )}
             </div>

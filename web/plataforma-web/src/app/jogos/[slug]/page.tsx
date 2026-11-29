@@ -3,7 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePlatform } from "@/components/platform-provider";
 import { tryOpenGameInLauncher } from "@/lib/launcher-protocol";
 import { apiFetch } from "@/lib/platform-api";
@@ -49,7 +49,43 @@ function GameDetailClient({ slug }: { slug: string }) {
   const [downloadingPc, setDownloadingPc] = useState(false);
   const [acquiringFree, setAcquiringFree] = useState(false);
   const [launcherFallbackVisible, setLauncherFallbackVisible] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [webGlMuted, setWebGlMuted] = useState(false);
+  const [webGlVolume, setWebGlVolume] = useState(1);
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
+  const webGlIframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  const syncWebGlAudio = useCallback((muted: boolean, volume: number) => {
+    const targetWindow = webGlIframeRef.current?.contentWindow;
+    if (!targetWindow) return;
+    targetWindow.postMessage({ type: "onfire:audio", muted, volume }, "*");
+  }, []);
+
+  useEffect(() => {
+    function onFullscreenChange() {
+      setIsFullscreen(document.fullscreenElement === playerContainerRef.current);
+    }
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
+  }, []);
+
+  useEffect(() => {
+    if (!isWebGlActive || !webGlUrl) return;
+    syncWebGlAudio(webGlMuted, webGlVolume);
+  }, [isWebGlActive, syncWebGlAudio, webGlMuted, webGlUrl, webGlVolume]);
+
+  useEffect(() => {
+    if (!isWebGlActive || !webGlUrl) return;
+    function onMessage(event: MessageEvent) {
+      if (event.source !== webGlIframeRef.current?.contentWindow) return;
+      const data = event.data as { type?: string } | null;
+      if (data?.type === "onfire:ready") {
+        syncWebGlAudio(webGlMuted, webGlVolume);
+      }
+    }
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [isWebGlActive, syncWebGlAudio, webGlMuted, webGlUrl, webGlVolume]);
 
   useEffect(() => {
     let active = true;
@@ -245,6 +281,10 @@ function GameDetailClient({ slug }: { slug: string }) {
   async function handleFullscreen() {
     if (!playerContainerRef.current) return;
     try {
+      if (document.fullscreenElement === playerContainerRef.current) {
+        await document.exitFullscreen();
+        return;
+      }
       await playerContainerRef.current.requestFullscreen();
     } catch {
       // Ignore fullscreen denial cleanly.
@@ -310,26 +350,60 @@ function GameDetailClient({ slug }: { slug: string }) {
         <div className="space-y-6">
           <div
             ref={playerContainerRef}
-            className="overflow-hidden rounded-2xl border border-slate-800 bg-[#111827]"
+            className={
+              isFullscreen
+                ? "flex h-screen w-screen flex-col overflow-hidden bg-black"
+                : "overflow-hidden rounded-2xl border border-slate-800 bg-[#111827]"
+            }
           >
             {isWebGlActive ? (
               /* ESTADO 2: PLAYER WEBGL NO LUGAR DO CARROSSEL */
-              <div className="flex flex-col">
-                <div className="flex items-center justify-between border-b border-slate-800 bg-[#0D1321] px-4 py-2.5 text-xs">
+              <div className={isFullscreen ? "flex h-full w-full flex-col" : "flex flex-col"}>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0D1321] px-4 py-2.5 text-xs">
                   <span className="font-bold text-emerald-400">
                     ● WebGL Ativo · {detail.title}
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-2 rounded-lg border border-slate-700/80 bg-[#111827] px-2.5 py-1">
+                      <button
+                        type="button"
+                        onClick={() => setWebGlMuted((prev) => !prev)}
+                        title={webGlMuted || webGlVolume === 0 ? "Ativar som" : "Mutar jogo"}
+                        className="font-semibold text-slate-200 hover:text-sky-400"
+                      >
+                        {webGlMuted || webGlVolume === 0 ? "🔇 Mutado" : "🔊 Som"}
+                      </button>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={webGlMuted ? 0 : Math.round(webGlVolume * 100)}
+                        onChange={(e) => {
+                          const nextVol = Number(e.target.value) / 100;
+                          setWebGlVolume(nextVol);
+                          if (nextVol > 0 && webGlMuted) {
+                            setWebGlMuted(false);
+                          } else if (nextVol === 0) {
+                            setWebGlMuted(true);
+                          }
+                        }}
+                        aria-label="Volume do jogo WebGL"
+                        className="h-1.5 w-20 cursor-pointer accent-orange-500"
+                      />
+                    </div>
                     <button
                       type="button"
                       onClick={() => void handleFullscreen()}
                       className="rounded-lg border border-slate-700 px-3 py-1 font-semibold text-slate-200 hover:border-sky-400"
                     >
-                      ⛶ Tela Cheia
+                      {isFullscreen ? "✕ Sair da Tela Cheia" : "⛶ Tela Cheia"}
                     </button>
                     <button
                       type="button"
                       onClick={() => {
+                        if (document.fullscreenElement === playerContainerRef.current) {
+                          void document.exitFullscreen().catch(() => {});
+                        }
                         setIsWebGlActive(false);
                         setWebGlUrl("");
                         setWebGlError("");
@@ -342,12 +416,23 @@ function GameDetailClient({ slug }: { slug: string }) {
                 </div>
 
                 {webGlUrl ? (
-                  <iframe
-                    src={webGlUrl}
-                    title={`WebGL ${detail.title}`}
-                    className="h-[420px] w-full bg-black md:h-[460px]"
-                    allow="fullscreen; gamepad"
-                  />
+                  <div
+                    className={
+                      isFullscreen
+                        ? "w-full flex-1 overflow-hidden bg-black"
+                        : "aspect-video w-full overflow-hidden bg-black"
+                    }
+                  >
+                    <iframe
+                      ref={webGlIframeRef}
+                      src={webGlUrl}
+                      title={`WebGL ${detail.title}`}
+                      onLoad={() => syncWebGlAudio(webGlMuted, webGlVolume)}
+                      scrolling="no"
+                      className="block h-full w-full border-0 bg-black"
+                      allow="autoplay; fullscreen; gamepad"
+                    />
+                  </div>
                 ) : (
                   /* ESTADO DE ERRO WEBGL LIMPO + FALLBACK LAUNCHER */
                   <div className="flex h-[380px] flex-col items-center justify-center gap-3 p-6 text-center">

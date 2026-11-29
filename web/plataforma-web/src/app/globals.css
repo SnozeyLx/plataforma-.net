@@ -1921,7 +1921,7 @@ button:disabled {
 
 .game-player-screen {
   align-items: center;
-  aspect-ratio: 1300 / 900;
+  aspect-ratio: 16 / 9;
   background: #080a0e;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 10px;
@@ -1941,6 +1941,7 @@ button:disabled {
 .game-player-frame {
   background: #080a0e;
   border: 0;
+  display: block;
   height: 100%;
   inset: 0;
   position: absolute;
@@ -1948,13 +1949,13 @@ button:disabled {
 }
 
 .game-player-screen:fullscreen {
-  aspect-ratio: 1300 / 900;
+  aspect-ratio: 16 / 9;
   border: 0;
   border-radius: 0;
-  height: min(100vh, 69.230769vw);
+  height: 100vh;
   margin: auto;
   min-height: 0;
-  width: min(100vw, 144.444444vh);
+  width: 100vw;
 }
 
 .game-player-overlay {

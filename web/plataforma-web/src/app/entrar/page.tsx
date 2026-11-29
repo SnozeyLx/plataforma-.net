@@ -2,17 +2,36 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { usePlatform } from "@/components/platform-provider";
 import { apiFetch } from "@/lib/platform-api";
 
+function getSafeNextPath(): string {
+  if (typeof window === "undefined") {
+    return "/";
+  }
+
+  const next = new URLSearchParams(window.location.search).get("next");
+  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/entrar")) {
+    return "/";
+  }
+
+  return next;
+}
+
 export default function LoginPage() {
   const router = useRouter();
-  const { refreshSession, pushToast } = usePlatform();
+  const { user, refreshSession, pushToast } = usePlatform();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+
+  useEffect(() => {
+    if (user) {
+      router.replace(getSafeNextPath());
+    }
+  }, [router, user]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -30,7 +49,7 @@ export default function LoginPage() {
       });
       await refreshSession();
       pushToast({ title: "Bem-vindo de volta à ON FIRE!", tone: "success" });
-      router.push("/perfil");
+      router.replace(getSafeNextPath());
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : "E-mail ou senha inválidos.",

@@ -9,12 +9,27 @@ import { PlatformModals } from "@/components/platform-modals";
 import { usePlatform } from "@/components/platform-provider";
 import { resolveAvatarPath } from "@/lib/platform-api";
 
+const PUBLIC_AUTH_ROUTES = [
+  "/entrar",
+  "/criar-conta",
+  "/recuperar-senha",
+  "/redefinir-senha",
+  "/legal",
+];
+
+function isPublicAuthRoute(pathname: string): boolean {
+  return PUBLIC_AUTH_ROUTES.some(
+    (route) => pathname === route || pathname.startsWith(`${route}/`),
+  );
+}
+
 export function PlatformShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const {
     user,
     profile,
+    loadingAuth,
     apiOnline,
     notifications,
     unreadChatCount,
@@ -29,6 +44,19 @@ export function PlatformShell({ children }: { children: ReactNode }) {
   const [searchInput, setSearchInput] = useState("");
   const [avatarMenuOpen, setAvatarMenuOpen] = useState(false);
   const [cookiesAccepted, setCookiesAccepted] = useState(true);
+
+  const isPublicRoute = isPublicAuthRoute(pathname);
+  const requiresAuthRedirect = !isPublicRoute && !loadingAuth && !user;
+
+  useEffect(() => {
+    if (requiresAuthRedirect) {
+      const target =
+        pathname && pathname !== "/"
+          ? `/entrar?next=${encodeURIComponent(pathname)}`
+          : "/entrar";
+      router.replace(target);
+    }
+  }, [pathname, requiresAuthRedirect, router]);
 
   useEffect(() => {
     let active = true;
@@ -75,7 +103,7 @@ export function PlatformShell({ children }: { children: ReactNode }) {
       <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#0A0E17]/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-3 px-4 py-3 md:px-6">
           <div className="flex items-center gap-6">
-            <Link href="/" className="flex items-center gap-2.5">
+            <Link href={user ? "/" : "/entrar"} className="flex items-center gap-2.5">
               <Image
                 src="/on-fire-logo-v1.svg"
                 alt="ON FIRE"
@@ -94,88 +122,96 @@ export function PlatformShell({ children }: { children: ReactNode }) {
               </div>
             </Link>
 
-            <nav className="hidden items-center gap-1 lg:flex">
-              {navItems.map((item) => (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className={`rounded-lg px-3 py-2 text-xs font-bold transition ${
-                    item.active
-                      ? "bg-[#162033] text-sky-400"
-                      : "text-slate-300 hover:bg-slate-800/70 hover:text-white"
-                  }`}
-                >
-                  {item.label}
-                </Link>
-              ))}
-            </nav>
+            {user && (
+              <nav className="hidden items-center gap-1 lg:flex">
+                {navItems.map((item) => (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={`rounded-lg px-3 py-2 text-xs font-bold transition ${
+                      item.active
+                        ? "bg-[#162033] text-sky-400"
+                        : "text-slate-300 hover:bg-slate-800/70 hover:text-white"
+                    }`}
+                  >
+                    {item.label}
+                  </Link>
+                ))}
+              </nav>
+            )}
           </div>
 
-          <form
-            onSubmit={handleSearchSubmit}
-            className="hidden max-w-xs flex-1 items-center rounded-xl border border-slate-800 bg-[#111827] px-3 py-1.5 md:flex"
-          >
-            <input
-              type="search"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Buscar jogos na loja…"
-              className="w-full bg-transparent text-xs text-slate-100 placeholder-slate-500 outline-none"
-            />
-            <button type="submit" className="text-xs font-bold text-sky-400">
-              Buscar
-            </button>
-          </form>
+          {user && (
+            <form
+              onSubmit={handleSearchSubmit}
+              className="hidden max-w-xs flex-1 items-center rounded-xl border border-slate-800 bg-[#111827] px-3 py-1.5 md:flex"
+            >
+              <input
+                type="search"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Buscar jogos na loja…"
+                className="w-full bg-transparent text-xs text-slate-100 placeholder-slate-500 outline-none"
+              />
+              <button type="submit" className="text-xs font-bold text-sky-400">
+                Buscar
+              </button>
+            </form>
+          )}
 
           <div className="flex items-center gap-2">
-            <Link
-              href="/launcher"
-              className="hidden rounded-xl border border-slate-700 bg-[#111827] px-3 py-2 text-xs font-bold text-slate-200 hover:border-orange-500 sm:inline-flex"
-            >
-              Baixar Launcher
-            </Link>
+            {user && (
+              <>
+                <Link
+                  href="/launcher"
+                  className="hidden rounded-xl border border-slate-700 bg-[#111827] px-3 py-2 text-xs font-bold text-slate-200 hover:border-orange-500 sm:inline-flex"
+                >
+                  Baixar Launcher
+                </Link>
 
-            <button
-              type="button"
-              onClick={() => setActiveDrawer("notifications")}
-              title="Notificações"
-              className="relative rounded-xl border border-slate-800 bg-[#111827] px-3 py-2 text-xs font-bold text-slate-200 hover:border-sky-400"
-            >
-              🔔
-              {notifications.unreadCount > 0 && (
-                <span className="ml-1 rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
-                  {notifications.unreadCount}
-                </span>
-              )}
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveDrawer("notifications")}
+                  title="Notificações"
+                  className="relative rounded-xl border border-slate-800 bg-[#111827] px-3 py-2 text-xs font-bold text-slate-200 hover:border-sky-400"
+                >
+                  🔔
+                  {notifications.unreadCount > 0 && (
+                    <span className="ml-1 rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+                      {notifications.unreadCount}
+                    </span>
+                  )}
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveDrawer("friends")}
-              title="Amigos & Chat 1:1"
-              className="relative rounded-xl border border-slate-800 bg-[#111827] px-3 py-2 text-xs font-bold text-slate-200 hover:border-sky-400"
-            >
-              Amigos
-              {unreadChatCount > 0 && (
-                <span className="ml-1.5 rounded-full bg-sky-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
-                  {unreadChatCount}
-                </span>
-              )}
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveDrawer("friends")}
+                  title="Amigos & Chat 1:1"
+                  className="relative rounded-xl border border-slate-800 bg-[#111827] px-3 py-2 text-xs font-bold text-slate-200 hover:border-sky-400"
+                >
+                  Amigos
+                  {unreadChatCount > 0 && (
+                    <span className="ml-1.5 rounded-full bg-sky-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+                      {unreadChatCount}
+                    </span>
+                  )}
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveDrawer("cart")}
-              title="Carrinho"
-              className="relative rounded-xl border border-slate-800 bg-[#111827] px-3 py-2 text-xs font-bold text-slate-200 hover:border-orange-500"
-            >
-              🛒
-              {cart.length > 0 && (
-                <span className="ml-1 rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
-                  {cart.length}
-                </span>
-              )}
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveDrawer("cart")}
+                  title="Carrinho"
+                  className="relative rounded-xl border border-slate-800 bg-[#111827] px-3 py-2 text-xs font-bold text-slate-200 hover:border-orange-500"
+                >
+                  🛒
+                  {cart.length > 0 && (
+                    <span className="ml-1 rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+                      {cart.length}
+                    </span>
+                  )}
+                </button>
+              </>
+            )}
 
             {user ? (
               <div className="relative">
@@ -275,7 +311,33 @@ export function PlatformShell({ children }: { children: ReactNode }) {
 
       {/* CONTEÚDO PRINCIPAL */}
       <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-6 pb-24 md:px-6 md:pb-10">
-        {children}
+        {!isPublicRoute && !user ? (
+          <div className="mx-auto flex max-w-md flex-col items-center justify-center rounded-3xl border border-slate-800 bg-[#111827] p-8 text-center shadow-2xl">
+            <Image
+              src="/on-fire-logo-v1.svg"
+              alt="ON FIRE"
+              width={52}
+              height={52}
+              className="mb-4 rounded-xl"
+            />
+            <h2 className="font-display text-lg font-extrabold text-white">
+              {loadingAuth ? "Verificando sua sessão…" : "Redirecionando para o login…"}
+            </h2>
+            <p className="mt-2 text-xs text-slate-400">
+              Faça login com sua conta ON FIRE para acessar a plataforma.
+            </p>
+            {!loadingAuth && (
+              <Link
+                href="/entrar"
+                className="mt-5 rounded-xl bg-orange-500 px-5 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-orange-400"
+              >
+                Ir para Entrar
+              </Link>
+            )}
+          </div>
+        ) : (
+          children
+        )}
       </main>
 
       {/* RODAPÉ LEGAL & STATUS */}
@@ -292,37 +354,43 @@ export function PlatformShell({ children }: { children: ReactNode }) {
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-5">
-            <Link href="/loja" className="hover:text-white">
-              Loja
-            </Link>
-            <Link href="/launcher" className="hover:text-white">
-              Baixar Launcher
-            </Link>
+            {user && (
+              <>
+                <Link href="/loja" className="hover:text-white">
+                  Loja
+                </Link>
+                <Link href="/launcher" className="hover:text-white">
+                  Baixar Launcher
+                </Link>
+                <Link href="/suporte" className="hover:text-white">
+                  Suporte
+                </Link>
+              </>
+            )}
             <Link href="/legal" className="hover:text-white">
               Termos de Uso &amp; Privacidade LGPD
-            </Link>
-            <Link href="/suporte" className="hover:text-white">
-              Suporte
             </Link>
           </div>
         </div>
       </footer>
 
       {/* BOTTOM NAVIGATION MOBILE */}
-      <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-slate-800 bg-[#0D1321]/95 py-2 text-center text-[11px] font-bold backdrop-blur-md md:hidden">
-        <Link href="/" className={pathname === "/" || pathname.startsWith("/loja") ? "text-sky-400" : "text-slate-400"}>
-          Loja
-        </Link>
-        <Link href="/biblioteca" className={pathname.startsWith("/biblioteca") ? "text-sky-400" : "text-slate-400"}>
-          Biblioteca
-        </Link>
-        <Link href="/chat" className={pathname.startsWith("/chat") ? "text-sky-400" : "text-slate-400"}>
-          Chat {unreadChatCount > 0 ? `(${unreadChatCount})` : ""}
-        </Link>
-        <Link href="/perfil" className={pathname.startsWith("/perfil") ? "text-sky-400" : "text-slate-400"}>
-          Perfil
-        </Link>
-      </nav>
+      {user && (
+        <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-slate-800 bg-[#0D1321]/95 py-2 text-center text-[11px] font-bold backdrop-blur-md md:hidden">
+          <Link href="/" className={pathname === "/" || pathname.startsWith("/loja") ? "text-sky-400" : "text-slate-400"}>
+            Loja
+          </Link>
+          <Link href="/biblioteca" className={pathname.startsWith("/biblioteca") ? "text-sky-400" : "text-slate-400"}>
+            Biblioteca
+          </Link>
+          <Link href="/chat" className={pathname.startsWith("/chat") ? "text-sky-400" : "text-slate-400"}>
+            Chat {unreadChatCount > 0 ? `(${unreadChatCount})` : ""}
+          </Link>
+          <Link href="/perfil" className={pathname.startsWith("/perfil") ? "text-sky-400" : "text-slate-400"}>
+            Perfil
+          </Link>
+        </nav>
+      )}
 
       {/* BANNER DE COOKIES */}
       {!cookiesAccepted && (

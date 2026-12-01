@@ -31,6 +31,15 @@ public sealed class PokerClientCommand
 
     [JsonPropertyName("reveal")]
     public bool Reveal { get; set; }
+
+    [JsonPropertyName("displayName")]
+    public string? DisplayName { get; set; }
+
+    [JsonPropertyName("avatarId")]
+    public string? AvatarId { get; set; }
+
+    [JsonPropertyName("victoryAnimId")]
+    public string? VictoryAnimId { get; set; }
 }
 
 public sealed class PokerCommandResult(bool stateChanged, byte[]? directMessage = null)
@@ -119,6 +128,7 @@ public sealed class PokerSeatSnapshot
     public string PlayerId { get; init; } = string.Empty;
     public string DisplayName { get; init; } = string.Empty;
     public string AvatarId { get; init; } = string.Empty;
+    public string VictoryAnimId { get; init; } = string.Empty;
     public long Stack { get; init; }
     public long CurrentBet { get; init; }
     public long TotalHandContribution { get; init; }
@@ -307,7 +317,7 @@ public sealed class PokerTableEngine
         switch (command.Type.ToLowerInvariant())
         {
             case "sit":
-                return Sit(member, command.SeatIndex, command.BuyInAmount);
+                return Sit(member, command);
             case "stand":
                 return Stand(member);
             case "action":
@@ -450,14 +460,14 @@ public sealed class PokerTableEngine
         return changed;
     }
 
-    private PokerCommandResult Sit(Member member, int requestedSeat, long buyInAmount)
+    private PokerCommandResult Sit(Member member, PokerClientCommand command)
     {
         if (member.SeatIndex >= 0)
         {
             return DirectStatus("Você já está sentado à mesa.");
         }
 
-        var seatIndex = requestedSeat;
+        var seatIndex = command.SeatIndex;
         if (seatIndex < 0 || seatIndex >= MaxSeats || _seats[seatIndex].Occupied)
         {
             seatIndex = FindFirstEmptySeat();
@@ -469,7 +479,7 @@ public sealed class PokerTableEngine
         }
 
         var seat = _seats[seatIndex];
-        var requested = buyInAmount > 0 ? buyInAmount : _defaultBuyIn;
+        var requested = command.BuyInAmount > 0 ? command.BuyInAmount : _defaultBuyIn;
         var buyIn = Math.Min(Math.Min(requested, _defaultBuyIn), member.Wallet);
         if (buyIn <= 0)
         {
@@ -480,8 +490,11 @@ public sealed class PokerTableEngine
         seat.Reset();
         seat.Occupied = true;
         seat.UserId = member.UserId;
-        seat.DisplayName = member.DisplayName;
-        seat.AvatarId = "avatar_default";
+        seat.DisplayName = string.IsNullOrWhiteSpace(command.DisplayName)
+            ? member.DisplayName
+            : NormalizeDisplayName(command.DisplayName, member.UserId);
+        seat.AvatarId = SanitizeToken(command.AvatarId, "avatar_default", 48);
+        seat.VictoryAnimId = SanitizeToken(command.VictoryAnimId, "victory_cheers", 48);
         seat.Stack = buyIn;
         seat.WaitingForNextHand = _street != PokerStreet.WaitingForPlayers;
         seat.HasFolded = seat.WaitingForNextHand;
@@ -565,6 +578,12 @@ public sealed class PokerTableEngine
         seat.DisplayName = "Bot " + (++_botCounter);
         seat.PlayerId = "bot-" + _botCounter;
         seat.AvatarId = "bot_" + (_botCounter % 5);
+        seat.VictoryAnimId = (_botCounter % 3) switch
+        {
+            0 => "victory_cheers",
+            1 => "victory_fistpump",
+            _ => "victory_dance"
+        };
         seat.Stack = Math.Clamp(requestedBuyIn > 0 ? requestedBuyIn : _defaultBuyIn, 1, _defaultBuyIn);
         seat.WaitingForNextHand = _street != PokerStreet.WaitingForPlayers;
         seat.HasFolded = seat.WaitingForNextHand;
@@ -1495,6 +1514,7 @@ public sealed class PokerTableEngine
             PlayerId = seat.PlayerId,
             DisplayName = seat.DisplayName,
             AvatarId = seat.AvatarId,
+            VictoryAnimId = seat.VictoryAnimId,
             Stack = seat.Stack,
             CurrentBet = seat.CurrentBet,
             TotalHandContribution = seat.TotalHandContribution,
@@ -1545,6 +1565,17 @@ public sealed class PokerTableEngine
         return string.IsNullOrWhiteSpace(normalized)
             ? "Player-" + userId.ToString("N")[..6]
             : normalized[..Math.Min(normalized.Length, 32)];
+    }
+
+    private static string SanitizeToken(string? value, string fallback, int maxLength)
+    {
+        var trimmed = value?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            return fallback;
+        }
+
+        return trimmed[..Math.Min(trimmed.Length, maxLength)];
     }
 
     private static string ComputeDeckHash(IReadOnlyList<PokerCard> deck, string salt)
@@ -1754,6 +1785,7 @@ public sealed class PokerTableEngine
         public string PlayerId { get; set; } = string.Empty;
         public string DisplayName { get; set; } = string.Empty;
         public string AvatarId { get; set; } = string.Empty;
+        public string VictoryAnimId { get; set; } = string.Empty;
         public bool Occupied { get; set; }
         public bool IsBot { get; set; }
         public long Stack { get; set; }
@@ -1781,6 +1813,7 @@ public sealed class PokerTableEngine
             PlayerId = string.Empty;
             DisplayName = string.Empty;
             AvatarId = string.Empty;
+            VictoryAnimId = string.Empty;
             Occupied = false;
             IsBot = false;
             Stack = 0;

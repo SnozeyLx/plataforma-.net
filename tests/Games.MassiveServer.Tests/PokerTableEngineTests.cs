@@ -223,6 +223,32 @@ public sealed class PokerTableEngineTests
         Assert.IsNull(call.DirectMessage);
     }
 
+    [TestMethod]
+    public void Sit_PreservesChosenAvatarAndVictoryAnimIdsRegardlessOfSeat()
+    {
+        var engine = new PokerTableEngine(Guid.NewGuid(), allowBots: false);
+        var playerId = Guid.NewGuid();
+        engine.AddMember(playerId, "Richard", isSpectator: false);
+
+        var sitResult = engine.HandleCommand(playerId, new PokerClientCommand
+        {
+            Type = "sit",
+            SeatIndex = 5,
+            BuyInAmount = 300,
+            DisplayName = "RichardVIP",
+            AvatarId = "avatar_04_emma",
+            VictoryAnimId = "victory_dance"
+        });
+        Assert.IsTrue(sitResult.StateChanged);
+
+        var snapshot = ReadMessage(engine.CreateSnapshotMessage(playerId)).Snapshot!;
+        var seat5 = snapshot.Seats[5];
+        Assert.IsTrue(seat5.Occupied);
+        Assert.AreEqual("RichardVIP", seat5.DisplayName);
+        Assert.AreEqual("avatar_04_emma", seat5.AvatarId);
+        Assert.AreEqual("victory_dance", seat5.VictoryAnimId);
+    }
+
     private static PokerServerMessage ReadMessage(byte[] payload)
     {
         if (payload.Length > 0 && payload[0] == 1)

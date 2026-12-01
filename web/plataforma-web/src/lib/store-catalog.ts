@@ -45,6 +45,21 @@ export const games: StoreGame[] = [
     availablePlatforms: ["webgl", "pc"],
   },
   {
+    id: "game-poker-party",
+    slug: "poker-party",
+    title: "Poker Party",
+    description: "Texas Hold'em multiplayer no bar do porão. Jogue com amigos no navegador ou no PC.",
+    about:
+      "Reúna sua mesa, escolha seu lugar e dispute partidas de Texas Hold'em com amigos. Explore o bar do porão, entre em salas online ou pratique offline contra bots. Poker Party é desenvolvido pela mesma Vertex Lab Studio de Dash & Crash.",
+    price: 0,
+    image: "/store/poker-party.svg",
+    category: "Cartas",
+    badge: "NOVO",
+    developer: "Vertex Lab Studio",
+    studioSlug: "vertex-lab",
+    availablePlatforms: ["webgl", "pc"],
+  },
+  {
     id: "game-circuito-celeste",
     slug: "circuito-celeste",
     title: "Circuito Celeste",
@@ -137,7 +152,7 @@ export const gameItems: StoreProduct[] = [
   },
 ];
 
-export const gameCategories = ["Todos", "Ação", "Aventura", "Corrida"];
+export const gameCategories = ["Todos", "Ação", "Aventura", "Corrida", "Cartas"];
 
 const currency = new Intl.NumberFormat("pt-BR", {
   style: "currency",

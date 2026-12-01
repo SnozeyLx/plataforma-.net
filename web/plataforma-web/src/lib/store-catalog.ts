@@ -187,7 +187,10 @@ export function toStoreGameCard(game: StoreGame): StoreGameCard {
     supportsWebGl: game.availablePlatforms.includes("webgl"),
     supportsWindows: game.availablePlatforms.includes("pc"),
     supportsMobile: game.availablePlatforms.includes("mobile"),
-    isFeatured: game.badge === "DESTAQUE" || game.slug === "dash-and-crash",
+    isFeatured:
+      game.badge === "DESTAQUE" ||
+      game.slug === "dash-and-crash" ||
+      game.slug === "poker-party",
     studio: {
       studioId: game.studioSlug,
       name: game.developer,

@@ -130,6 +130,8 @@ builder.Services.Configure<PasswordResetOptions>(
     builder.Configuration.GetSection(PasswordResetOptions.SectionName));
 builder.Services.Configure<GameDeliveryOptions>(
     builder.Configuration.GetSection(GameDeliveryOptions.SectionName));
+builder.Services.Configure<PlatformAdminOptions>(
+    builder.Configuration.GetSection(PlatformAdminOptions.SectionName));
 builder.Services.AddOptions<JwtOptions>()
     .BindConfiguration(JwtOptions.SectionName)
     .ValidateOnStart();

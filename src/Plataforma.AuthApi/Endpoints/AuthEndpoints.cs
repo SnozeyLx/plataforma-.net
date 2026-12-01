@@ -476,7 +476,10 @@ public static class AuthEndpoints
             title: "The password reset link is invalid or has expired.",
             statusCode: StatusCodes.Status400BadRequest);
 
-    private static IResult GetCurrentUser(ClaimsPrincipal principal)
+    private static async Task<IResult> GetCurrentUser(
+        ClaimsPrincipal principal,
+        UserManager<ApplicationUser> userManager,
+        IOptions<PlatformAdminOptions> adminOptions)
     {
         var subject = principal.FindFirstValue(JwtRegisteredClaimNames.Sub);
         if (!Guid.TryParse(subject, out var userId))
@@ -486,10 +489,16 @@ public static class AuthEndpoints
 
         var email = principal.FindFirstValue(JwtRegisteredClaimNames.Email);
         var playerName = principal.FindFirstValue("player_name");
+        var isAdmin = await AdminAuthorizationHelper.IsAdminAsync(
+            principal,
+            userId,
+            adminOptions.Value,
+            userManager);
         return Results.Ok(new CurrentUserResponse(
             userId,
             email ?? string.Empty,
-            string.IsNullOrWhiteSpace(playerName) ? null : playerName));
+            string.IsNullOrWhiteSpace(playerName) ? null : playerName,
+            isAdmin));
     }
 
     private static async Task<IResult> ChangePasswordAsync(

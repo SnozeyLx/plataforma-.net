@@ -730,6 +730,23 @@ public sealed class StoreCatalogService(
         }).ToArray();
     }
 
+    public async Task<bool> SetGameFeaturedAsync(
+        string slug,
+        bool isFeatured,
+        CancellationToken cancellationToken)
+    {
+        var normalizedSlug = slug.Trim();
+        var updated = await dbContext.Games
+            .Where(game => game.Slug == normalizedSlug && game.Status == GameStatus.Published)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(game => game.IsFeatured, isFeatured)
+                    .SetProperty(game => game.UpdatedAtUtc, timeProvider.GetUtcNow().UtcDateTime),
+                cancellationToken);
+
+        return updated > 0;
+    }
+
     private static DateTimeOffset AsUtcOffset(DateTime value) =>
         new(DateTime.SpecifyKind(value, DateTimeKind.Utc));
 }

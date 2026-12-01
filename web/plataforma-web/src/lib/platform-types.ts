@@ -5,6 +5,7 @@ export interface CurrentUser {
   userId: string;
   email: string;
   playerName?: string | null;
+  isAdmin?: boolean;
 }
 
 export interface PlayerProfile {

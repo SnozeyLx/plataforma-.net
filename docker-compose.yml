@@ -62,6 +62,7 @@ services:
       GameDelivery__Builds__poker-party__WindowsObjectPath: ${POKER_PARTY_WINDOWS_OBJECT_PATH:-}
       GameDelivery__Builds__poker-party__WebGlDirectoryPath: ${POKER_PARTY_WEBGL_DIRECTORY_PATH:-}
       GameDelivery__Builds__poker-party__WebGlEntryPoint: ${POKER_PARTY_WEBGL_ENTRY_POINT:-index.html}
+      PlatformAdmin__Emails: ${PLATFORM_ADMIN_EMAILS:-}
     volumes:
       - auth_api_data_protection_keys:/home/app/.aspnet/DataProtection-Keys
     depends_on:

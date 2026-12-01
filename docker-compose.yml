@@ -130,7 +130,7 @@ services:
       GameServer__MaxConnectionRequestsPerIpPerWindow: ${GAME_SERVER_MAX_CONN_PER_IP:-10}
       GameServer__ConnectionRequestWindowSeconds: ${GAME_SERVER_CONN_WINDOW_SECONDS:-10}
       GameServer__MaxPacketsPerSecondPerPeer: ${GAME_SERVER_MAX_PACKETS_PER_SECOND:-90}
-      GameServer__MaximumGameDataBytes: ${GAME_SERVER_MAX_GAME_DATA_BYTES:-1024}
+      GameServer__MaximumGameDataBytes: ${GAME_SERVER_MAX_GAME_DATA_BYTES:-4096}
       GameServer__EnableLegacyPing: ${GAME_SERVER_ENABLE_LEGACY_PING:-true}
       GameServer__EnableWebSocketTransport: ${GAME_SERVER_ENABLE_WEBSOCKET_TRANSPORT:-true}
       GameServer__RequireEncryptedUdp: ${GAME_SERVER_REQUIRE_ENCRYPTED_UDP:-false}

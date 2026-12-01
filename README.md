@@ -121,6 +121,17 @@ Rotas do servidor HTTP:
 - `DELETE /api/matchmaking/tickets/{ticketId}` — cancela uma entrada na fila ou ticket de conexão ainda não consumido.
 - `GET /health` — health check HTTP.
 
+O servidor Coop também oferece salas personalizadas autenticadas pelo mesmo Bearer token:
+
+- `GET /api/coop/lobbies` — lista salas ativas com contagem de jogadores e observadores.
+- `POST /api/coop/lobbies` com `{ "name": "Friday Night Poker" }` — cria uma sala; o criador entra como jogador.
+- `GET /api/coop/lobbies/{lobbyId}` — consulta membros e contagens.
+- `POST /api/coop/lobbies/{lobbyId}/members` com `{ "role": "player" }` ou `{ "role": "spectator" }` — entra ou troca de papel.
+- `POST /api/coop/lobbies/{lobbyId}/heartbeat` — renova a presença do membro.
+- `DELETE /api/coop/lobbies/{lobbyId}/members/me` — sai da sala.
+
+As salas aceitam até 9 jogadores e 18 observadores, ficam no processo compartilhado do Coop Server e removem membros após 20 segundos sem heartbeat. Uma sala vazia expira após um minuto. A fila genérica de matchmaking continua separada: `POST /api/coop/lobbies/{lobbyId}/connect` emite um ticket pronto e vinculado à partida daquela sala, com permissão de bots e papel do membro. O cliente Poker Party usa o transporte UDP `9051` no Desktop/Editor e a URL WebSocket anunciada pelo ticket no WebGL (configure `COOP_GAME_SERVER_PUBLIC_WS_URL`, por exemplo `wss://plataforma.crefeed.com.br/coop-api/ws/game`). O servidor executa as ações e regras de Texas Hold'em, envia snapshots específicos por jogador e mantém as cartas fechadas privadas; observadores recebem estado somente leitura. Mesas, carteiras e andamento das mãos são mantidos em memória e reiniciam se o processo for reiniciado. Para WebGL, configure a URL pública HTTP(S) da API Coop no componente `CoopLobbyApiClient` da cena inicial e inclua a origem em `CORS_ALLOWED_ORIGINS`.
+
 O Compose executa os modos em processos isolados:
 
 - Massive: HTTP `http://localhost:5001`, UDP `9050`, aceita de 1 a 50 jogadores. Por padrão, uma partida solo começa sem atraso e faz coalescing de estados (`MASSIVE_STATE_RELAY_INTERVAL_MS=25`).
@@ -138,7 +149,7 @@ Para o modo Coop, troque `massive-server` por `coop-server`. `Ctrl+C` encerra ap
 
 O limite de 50 jogadores é por partida, não por processo: a fila pode separar grupos maiores em várias partidas, mas elas ainda são alocadas pelo mesmo processo e endereço UDP. O Compose não cria instâncias automaticamente.
 
-O cliente Unity usa o `connectionTicket` para conectar por UDP, confirma o handshake de jogo e envia snapshots visuais de posição e animação. O servidor retransmite esses dados aos demais jogadores da mesma partida, mas não simula movimento, dano ou física, nem implementa reconexão ou condições de vitória. Pontuações e recompensas ainda não podem ser recebidas do cliente.
+O cliente de Dash & Crash usa o `connectionTicket` para conectar por UDP e enviar snapshots visuais de posição e animação; o servidor retransmite esses dados e não simula movimento, dano ou física. O modo Poker Party usa tickets de sala e o motor autoritativo do Coop Server. O estado de jogo permanece em memória no processo.
 
 Configure `authApiBaseUrl` no componente `MassiveOnlineMenu` para o endereço da Auth API. No WebGL, `CheckWebSession` usa a origem da página e requer o portal no mesmo domínio.
 
@@ -169,13 +180,13 @@ Os profiles de desenvolvimento escutam Massive em HTTP `5001`/UDP `9050` e Coop 
    - Em `0xD6`, o servidor atribui um `ushort SlotId` (2 bytes) em `ServerHandshakeAccepted` (`[0xD6][13][ushort SlotId]`) e `ServerPlayerJoined` (`[0xD6][10][ushort SlotId][string UserId][string DisplayName]`), usando `SlotId` em vez da string de `UserId` nos pacotes de estado (`ServerPlayerState`), remoção (`ServerPlayerLeft`) e dados customizados (`ServerGameData`).
    - Quando todos os clientes suportarem `0xD6`, habilite `GAME_SERVER_REQUIRE_ENCRYPTED_UDP=true` e `GAME_SERVER_ENABLE_LEGACY_PING=false` em produção.
 3. **Envio de dados customizados de jogo (`ClientGameData = 3` / `ServerGameData = 14`):**
-   - Além de `ClientState` (25 bytes de posição/rotação/animação), o cliente pode enviar eventos binários de gameplay até `GAME_SERVER_MAX_GAME_DATA_BYTES` (`1024` bytes por padrão): `[marcador][3][scope: 0=sala, 1=unicast][destino (string UserId em v1 ou ushort SlotId em v2)][payload]`.
+   - Além de `ClientState` (25 bytes de posição/rotação/animação), clientes podem enviar eventos de gameplay até `GAME_SERVER_MAX_GAME_DATA_BYTES` (`1024` bytes no Massive e `4096` bytes no Coop por padrão): `[marcador][3][scope: 0=sala, 1=unicast][destino (string UserId em v1 ou ushort SlotId em v2)][payload]`. As mensagens JSON de Poker Party são comprimidas com GZip e usam o byte `0x01` como prefixo antes dos dados comprimidos.
 4. **Limites de proteção no cliente:**
    - Envie `ClientHello` imediatamente após conectar (`HandshakeTimeoutSeconds = 5s`, caso contrário o servidor desconecta).
    - Mantenha a taxa de envio abaixo de `MaxPacketsPerSecondPerPeer` (`90` pacotes/s por padrão, ex.: enviar estado a 20–30 Hz em Co-op e 20 Hz em Massive); exceder o limite desconecta o peer.
 5. **Ponte WebSocket para WebGL (`GET /ws/game`):**
    - Browsers em builds WebGL **não** permitem sockets UDP crus (LiteNetLib UDP funciona apenas em builds nativos). Para o WebGL entrar nas mesmas salas (`MatchRoom`), os servidores de jogo expõem a ponte WebSocket em `GET /ws/game` (ativada por padrão via `GAME_SERVER_ENABLE_WEBSOCKET_TRANSPORT=true`), passando pelo mesmo proxy HTTPS/WSS (`wss://`).
-   - Após abrir o WebSocket, o cliente WebGL envia como primeiro frame binário o `connectionTicket` (ou handshake `0xD6`) dentro de `HandshakeTimeoutSeconds` e passa a trocar frames binários `0xD5` (`ClientHello`, `ClientState`, `ClientGameData`), jogando na mesma partida com clientes Desktop UDP.
+   - Após abrir o WebSocket, o cliente WebGL envia como primeiro frame binário o `connectionTicket` (ou handshake `0xD6`) dentro de `HandshakeTimeoutSeconds`; no protocolo `0xD6`, os frames seguintes permanecem criptografados com AES-256-GCM. Assim, jogadores WebGL e Desktop podem usar a mesma partida.
    - *(Evolução futura planejada: suporte opcional a WebRTC `DataChannel` não-ordenado para tráfego estilo UDP no browser sem head-of-line blocking de TCP).*
 
 ## Catálogo e progressão

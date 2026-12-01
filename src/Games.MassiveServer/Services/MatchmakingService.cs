@@ -20,6 +20,7 @@ public sealed class MatchmakingService(
     private readonly Dictionary<Guid, QueueTicket> _tickets = [];
     private readonly Dictionary<string, QueueTicket> _connectionTickets = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, Match> _matches = [];
+    private readonly Dictionary<Guid, Match> _lobbyMatches = [];
     private readonly List<Guid> _queue = [];
 
     /// <inheritdoc />
@@ -36,16 +37,26 @@ public sealed class MatchmakingService(
             }
 
             var now = timeProvider.GetUtcNow();
-            var ticket = new QueueTicket(userId, Guid.NewGuid(), now, playerName);
+            var ticket = new QueueTicket(
+                userId,
+                Guid.NewGuid(),
+                now,
+                playerName,
+                _matchmakingOptions.GameCode,
+                null,
+                false,
+                false);
             _tickets.Add(ticket.TicketId, ticket);
 
             if (_matchmakingOptions.PersistentWorld)
             {
                 var match = _matches.Values.FirstOrDefault(candidate =>
-                    candidate.UserIds.Count < _matchmakingOptions.MaxPlayers);
+                    candidate.LobbyId is null
+                    && string.Equals(candidate.GameCode, _matchmakingOptions.GameCode, StringComparison.Ordinal)
+                    && candidate.UserIds.Count < _matchmakingOptions.MaxPlayers);
                 if (match is null)
                 {
-                    match = new Match(Guid.NewGuid());
+                    match = new Match(Guid.NewGuid(), _matchmakingOptions.GameCode, null, allowBots: false);
                     _matches.Add(match.MatchId, match);
                 }
 
@@ -54,6 +65,54 @@ public sealed class MatchmakingService(
             }
 
             _queue.Add(ticket.TicketId);
+            return ToResponse(ticket);
+        }
+    }
+
+    /// <inheritdoc />
+    public MatchmakingTicketResponse? EnqueueForLobby(
+        Guid userId,
+        string? playerName,
+        Guid lobbyId,
+        string gameCode,
+        bool isSpectator,
+        bool allowBots = false)
+    {
+        lock (_sync)
+        {
+            var activeTicket = _tickets.Values.FirstOrDefault(ticket =>
+                ticket.UserId == userId
+                && ticket.Status is TicketStatus.Queued or TicketStatus.Ready or TicketStatus.Connected);
+            if (activeTicket is not null)
+            {
+                return activeTicket.LobbyId == lobbyId ? ToResponse(activeTicket) : null;
+            }
+
+            var normalizedGameCode = gameCode.Trim();
+            if (normalizedGameCode.Length == 0)
+            {
+                return null;
+            }
+
+            if (!_lobbyMatches.TryGetValue(lobbyId, out var match)
+                || !string.Equals(match.GameCode, normalizedGameCode, StringComparison.Ordinal))
+            {
+                match = new Match(Guid.NewGuid(), normalizedGameCode, lobbyId, allowBots);
+                _matches.Add(match.MatchId, match);
+                _lobbyMatches[lobbyId] = match;
+            }
+
+            var ticket = new QueueTicket(
+                userId,
+                Guid.NewGuid(),
+                timeProvider.GetUtcNow(),
+                playerName,
+                normalizedGameCode,
+                lobbyId,
+                isSpectator,
+                match.AllowBots);
+            _tickets.Add(ticket.TicketId, ticket);
+            AssignTicketToMatch(ticket, match, timeProvider.GetUtcNow());
             return ToResponse(ticket);
         }
     }
@@ -98,7 +157,14 @@ public sealed class MatchmakingService(
                 match.Tickets.Remove(userId);
                 if (match.UserIds.Count == 0)
                 {
-                    _matches.Remove(matchId);
+                    if (match.LobbyId is Guid lobbyId)
+                    {
+                        match.EmptySinceAt = timeProvider.GetUtcNow();
+                    }
+                    else
+                    {
+                        _matches.Remove(matchId);
+                    }
                 }
             }
 
@@ -139,7 +205,7 @@ public sealed class MatchmakingService(
                     break;
                 }
 
-                var match = new Match(Guid.NewGuid());
+                var match = new Match(Guid.NewGuid(), _matchmakingOptions.GameCode, null, allowBots: false);
                 _matches.Add(match.MatchId, match);
                 foreach (var ticket in matchTickets)
                 {
@@ -171,6 +237,20 @@ public sealed class MatchmakingService(
             {
                 _tickets.Remove(ticketId);
             }
+
+            foreach (var match in _lobbyMatches.Values
+                .Where(match =>
+                    match.UserIds.Count == 0
+                    && match.EmptySinceAt is DateTimeOffset emptySince
+                    && emptySince.AddMinutes(1) <= now)
+                .ToArray())
+            {
+                if (match.LobbyId is Guid lobbyId)
+                {
+                    _lobbyMatches.Remove(lobbyId);
+                }
+                _matches.Remove(match.MatchId);
+            }
         }
     }
 
@@ -193,7 +273,11 @@ public sealed class MatchmakingService(
                     queueTicket.UserId,
                     matchId,
                     queueTicket.PlayerName,
-                    queueTicket.UdpSessionKey);
+                    queueTicket.UdpSessionKey,
+                    queueTicket.LobbyId,
+                    queueTicket.GameCode,
+                    queueTicket.IsSpectator,
+                    queueTicket.AllowBots);
                 return true;
             }
 
@@ -239,7 +323,11 @@ public sealed class MatchmakingService(
                     queueTicket.UserId,
                     matchId,
                     queueTicket.PlayerName,
-                    queueTicket.UdpSessionKey);
+                    queueTicket.UdpSessionKey,
+                    queueTicket.LobbyId,
+                    queueTicket.GameCode,
+                    queueTicket.IsSpectator,
+                    queueTicket.AllowBots);
                 return true;
             }
 
@@ -264,9 +352,13 @@ public sealed class MatchmakingService(
                     match.Tickets.Remove(connection.UserId);
                 }
 
-                if (match.UserIds.Count == 0)
+                if (match.UserIds.Count == 0 && match.LobbyId is null)
                 {
                     _matches.Remove(connection.MatchId);
+                }
+                else if (match.UserIds.Count == 0)
+                {
+                    match.EmptySinceAt = timeProvider.GetUtcNow();
                 }
             }
         }
@@ -289,13 +381,17 @@ public sealed class MatchmakingService(
             {
                 match.UserIds.Remove(ticket.UserId);
                 match.Tickets.Remove(ticket.UserId);
+                if (match.UserIds.Count == 0 && match.LobbyId is not null)
+                {
+                    match.EmptySinceAt ??= now;
+                }
             }
 
             ticket.Status = TicketStatus.Expired;
         }
 
         foreach (var matchId in _matches
-            .Where(entry => entry.Value.UserIds.Count == 0)
+            .Where(entry => entry.Value.UserIds.Count == 0 && entry.Value.LobbyId is null)
             .Select(entry => entry.Key)
             .ToArray())
         {
@@ -306,7 +402,7 @@ public sealed class MatchmakingService(
     private MatchmakingTicketResponse ToResponse(QueueTicket ticket) =>
         new(
             ticket.TicketId,
-            _matchmakingOptions.GameCode,
+            ticket.GameCode,
             ticket.Status.ToString().ToLowerInvariant(),
             ticket.CreatedAt,
             ticket.MatchId,
@@ -320,7 +416,10 @@ public sealed class MatchmakingService(
                 && _gameServerOptions.EnableWebSocketTransport
                 && !string.IsNullOrWhiteSpace(_gameServerOptions.PublicWebSocketUrl)
                 ? _gameServerOptions.PublicWebSocketUrl.Trim()
-                : null);
+                : null,
+            ticket.LobbyId,
+            ticket.LobbyId is null ? null : ticket.IsSpectator ? "spectator" : "player",
+            ticket.AllowBots);
 
     private void AssignTicketToMatch(QueueTicket ticket, Match match, DateTimeOffset now)
     {
@@ -330,12 +429,22 @@ public sealed class MatchmakingService(
         ticket.UdpSessionKey = RandomNumberGenerator.GetBytes(UdpPacketCipher.KeySizeBytes);
         ticket.ConnectionExpiresAt = now.AddSeconds(
             _matchmakingOptions.ConnectionTicketLifetimeSeconds);
+        ticket.AllowBots = match.AllowBots;
         match.UserIds.Add(ticket.UserId);
         match.Tickets.Add(ticket.UserId, ticket);
+        match.EmptySinceAt = null;
         _connectionTickets.Add(ticket.ConnectionTicket, ticket);
     }
 
-    private sealed class QueueTicket(Guid userId, Guid ticketId, DateTimeOffset createdAt, string? playerName)
+    private sealed class QueueTicket(
+        Guid userId,
+        Guid ticketId,
+        DateTimeOffset createdAt,
+        string? playerName,
+        string gameCode,
+        Guid? lobbyId,
+        bool isSpectator,
+        bool allowBots)
     {
         public Guid UserId { get; } = userId;
 
@@ -344,6 +453,14 @@ public sealed class MatchmakingService(
         public DateTimeOffset CreatedAt { get; } = createdAt;
 
         public string? PlayerName { get; } = playerName;
+
+        public string GameCode { get; } = gameCode;
+
+        public Guid? LobbyId { get; } = lobbyId;
+
+        public bool IsSpectator { get; } = isSpectator;
+
+        public bool AllowBots { get; set; } = allowBots;
 
         public TicketStatus Status { get; set; } = TicketStatus.Queued;
 
@@ -356,9 +473,17 @@ public sealed class MatchmakingService(
         public DateTimeOffset ConnectionExpiresAt { get; set; }
     }
 
-    private sealed class Match(Guid matchId)
+    private sealed class Match(Guid matchId, string gameCode, Guid? lobbyId, bool allowBots)
     {
         public Guid MatchId { get; } = matchId;
+
+        public string GameCode { get; } = gameCode;
+
+        public Guid? LobbyId { get; } = lobbyId;
+
+        public bool AllowBots { get; } = allowBots;
+
+        public DateTimeOffset? EmptySinceAt { get; set; }
 
         public HashSet<Guid> UserIds { get; } = [];
 

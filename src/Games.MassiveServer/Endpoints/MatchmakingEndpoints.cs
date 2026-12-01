@@ -1,4 +1,3 @@
-using System.Net.Http.Headers;
 using Games.MassiveServer.Configuration;
 using Games.MassiveServer.Contracts;
 using Games.MassiveServer.Services;
@@ -53,26 +52,23 @@ public static class MatchmakingEndpoints
         IOptions<GameAuthOptions> gameAuthOptions,
         CancellationToken cancellationToken)
     {
-        var bearerToken = ExtractBearerToken(context);
-        if (bearerToken is null)
-        {
-            return TypedResults.Unauthorized();
-        }
-
-        var player = await tokenValidator.ValidateAsync(bearerToken, cancellationToken);
-        if (player is null)
+        var auth = await GameEndpointAuthorization.AuthenticateAsync(
+            context,
+            tokenValidator,
+            cancellationToken);
+        if (auth is null)
         {
             return TypedResults.Unauthorized();
         }
 
         var requiredSlug = gameAuthOptions.Value.RequiredGameSlug;
         if (!string.IsNullOrWhiteSpace(requiredSlug)
-            && !await tokenValidator.HasEntitlementAsync(bearerToken, requiredSlug.Trim(), cancellationToken))
+            && !await tokenValidator.HasEntitlementAsync(auth.AccessToken, requiredSlug.Trim(), cancellationToken))
         {
             return TypedResults.Forbid();
         }
 
-        var ticket = matchmakingService.Enqueue(player.UserId, player.PlayerName);
+        var ticket = matchmakingService.Enqueue(auth.Player.UserId, auth.Player.PlayerName);
         return TypedResults.Accepted($"/api/matchmaking/tickets/{ticket.TicketId}", ticket);
     }
 
@@ -83,13 +79,16 @@ public static class MatchmakingEndpoints
         IMatchmakingService matchmakingService,
         CancellationToken cancellationToken)
     {
-        var player = await GetPlayerAsync(context, tokenValidator, cancellationToken);
-        if (player is null)
+        var auth = await GameEndpointAuthorization.AuthenticateAsync(
+            context,
+            tokenValidator,
+            cancellationToken);
+        if (auth is null)
         {
             return TypedResults.Unauthorized();
         }
 
-        var ticket = matchmakingService.GetTicket(player.UserId, ticketId);
+        var ticket = matchmakingService.GetTicket(auth.Player.UserId, ticketId);
         return ticket is null ? TypedResults.NotFound() : TypedResults.Ok(ticket);
     }
 
@@ -100,39 +99,17 @@ public static class MatchmakingEndpoints
         IMatchmakingService matchmakingService,
         CancellationToken cancellationToken)
     {
-        var player = await GetPlayerAsync(context, tokenValidator, cancellationToken);
-        if (player is null)
+        var auth = await GameEndpointAuthorization.AuthenticateAsync(
+            context,
+            tokenValidator,
+            cancellationToken);
+        if (auth is null)
         {
             return TypedResults.Unauthorized();
         }
 
-        return matchmakingService.Cancel(player.UserId, ticketId)
+        return matchmakingService.Cancel(auth.Player.UserId, ticketId)
             ? TypedResults.NoContent()
             : TypedResults.NotFound();
-    }
-
-    private static async Task<ValidatedPlayer?> GetPlayerAsync(
-        HttpContext context,
-        IPlatformTokenValidator tokenValidator,
-        CancellationToken cancellationToken)
-    {
-        var bearerToken = ExtractBearerToken(context);
-        return bearerToken is null
-            ? null
-            : await tokenValidator.ValidateAsync(bearerToken, cancellationToken);
-    }
-
-    private static string? ExtractBearerToken(HttpContext context)
-    {
-        if (!AuthenticationHeaderValue.TryParse(
-                context.Request.Headers.Authorization.ToString(),
-                out var authorization)
-            || !string.Equals(authorization.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase)
-            || string.IsNullOrWhiteSpace(authorization.Parameter))
-        {
-            return null;
-        }
-
-        return authorization.Parameter;
     }
 }

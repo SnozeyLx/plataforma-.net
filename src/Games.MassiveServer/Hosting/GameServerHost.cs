@@ -26,6 +26,7 @@ public static class GameServerHost
         builder.Configuration["GameAuth:BaseUrl"] ??= "http://localhost:5000";
         builder.Configuration["GameAuth:TimeoutSeconds"] ??= "5";
         builder.Configuration["GameServer:UdpPort"] ??= preset.UdpPort.ToString();
+        builder.Configuration["GameServer:MaximumGameDataBytes"] ??= preset.MaximumGameDataBytes.ToString();
         builder.Configuration["GameServer:PublicAddress"] ??= "127.0.0.1";
         builder.Configuration["Matchmaking:GameCode"] ??= preset.GameCode;
         builder.Configuration["Matchmaking:MinPlayers"] ??= preset.MinPlayers.ToString();
@@ -122,6 +123,11 @@ public static class GameServerHost
                 client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
             });
         builder.Services.AddSingleton<IMatchmakingService, MatchmakingService>();
+        if (preset.SupportsRoomLobbies)
+        {
+            builder.Services.AddSingleton<ICoopLobbyService, CoopLobbyService>();
+        }
+
         builder.Services.AddHostedService<MatchmakingWorker>();
         builder.Services.AddSingleton<GameServerHostedService>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<GameServerHostedService>());
@@ -151,6 +157,11 @@ public static class GameServerHost
             .WithName("GetGameServerHealth")
             .WithSummary("Check game server health");
         app.MapMatchmakingEndpoints();
+        if (preset.SupportsRoomLobbies)
+        {
+            app.MapCoopLobbyEndpoints();
+        }
+
         app.MapWebSocketGameEndpoint();
 
         return app;

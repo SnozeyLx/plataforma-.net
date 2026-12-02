@@ -1276,9 +1276,27 @@ public sealed class PokerTableEngine
         if (toCall == 0)
         {
             ApplyAction(bot, PokerAction.Check, 0, "Bot Check");
+            return;
         }
-        else if (toCall >= bot.Stack
-            || (toCall > _bigBlind * 6 && RandomNumberGenerator.GetInt32(100) < 35))
+
+        var strength = EstimateBotStrength(bot);
+        var potOdds = toCall / Math.Max(1d, (double)_potTotal + toCall);
+        if (strength < 0.25 && potOdds >= 0.2)
+        {
+            ApplyAction(bot, PokerAction.Fold, 0, "Bot Fold");
+            return;
+        }
+
+        var raiseTo = _highestBet + _minRaiseStep;
+        if (strength >= 0.82
+            && bot.CanRaiseThisStreet
+            && CountPlayersAbleToBet() > 1
+            && raiseTo <= bot.CurrentBet + bot.Stack
+            && RandomNumberGenerator.GetInt32(100) < 20)
+        {
+            ApplyAction(bot, PokerAction.Raise, raiseTo, "Bot Raise");
+        }
+        else if (toCall >= bot.Stack && strength < 0.7)
         {
             ApplyAction(bot, PokerAction.Fold, 0, "Bot Fold");
         }
@@ -1286,6 +1304,40 @@ public sealed class PokerTableEngine
         {
             ApplyAction(bot, PokerAction.Call, 0, "Bot Call " + Math.Min(bot.Stack, toCall));
         }
+    }
+
+    private double EstimateBotStrength(Player bot)
+    {
+        if (_communityCards.Count == 0 && bot.HoleCards.Count >= 2)
+        {
+            var first = bot.HoleCards[0];
+            var second = bot.HoleCards[1];
+            var strength = ((first.Rank + second.Rank) / 28d) * 0.6;
+            if (first.Rank == second.Rank)
+            {
+                strength += 0.32;
+            }
+
+            if (first.Suit == second.Suit)
+            {
+                strength += 0.08;
+            }
+
+            return Math.Clamp(strength, 0.05, 0.98);
+        }
+
+        var category = (int)(EvaluateBestHand(bot.HoleCards, _communityCards).Score >> 24);
+        return category switch
+        {
+            0 => 0.22,
+            1 => 0.48,
+            2 => 0.68,
+            3 => 0.78,
+            4 => 0.84,
+            5 => 0.88,
+            6 => 0.94,
+            _ => 0.99
+        };
     }
 
     private void PrepareTurn()

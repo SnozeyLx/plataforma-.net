@@ -224,6 +224,94 @@ public sealed class PokerTableEngineTests
     }
 
     [TestMethod]
+    public void HandleCommand_AcceptsCheckWhenNoBetIsDue()
+    {
+        var engine = new PokerTableEngine(Guid.NewGuid(), allowBots: false);
+        var players = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        for (var i = 0; i < players.Length; i++)
+        {
+            engine.AddMember(players[i], "Player " + i, isSpectator: false);
+            engine.HandleCommand(players[i], new PokerClientCommand
+            {
+                Type = "sit",
+                SeatIndex = i,
+                BuyInAmount = 300
+            });
+        }
+
+        engine.Tick(1.3f);
+        var firstTurn = ReadMessage(engine.CreateSnapshotMessage(players[0])).Snapshot!;
+        var firstActor = players[firstTurn.TurnSeat];
+        var firstActorTurn = ReadMessage(engine.CreateSnapshotMessage(firstActor)).Snapshot!;
+        Assert.IsGreaterThan(0L, firstActorTurn.CallAmountNeeded);
+        var call = engine.HandleCommand(firstActor, new PokerClientCommand
+        {
+            Type = "action",
+            HandId = firstActorTurn.HandId,
+            SequenceNumber = 1,
+            ActionType = 2,
+            TargetAmount = firstActorTurn.CallAmountNeeded
+        });
+        Assert.IsTrue(call.StateChanged);
+
+        var secondActor = players[1 - firstTurn.TurnSeat];
+        var secondTurn = ReadMessage(engine.CreateSnapshotMessage(secondActor)).Snapshot!;
+        Assert.AreEqual(0L, secondTurn.CallAmountNeeded);
+        Assert.IsTrue(secondTurn.CanCheck);
+
+        var check = engine.HandleCommand(secondActor, new PokerClientCommand
+        {
+            Type = "action",
+            HandId = secondTurn.HandId,
+            SequenceNumber = 1,
+            ActionType = 1
+        });
+
+        Assert.IsTrue(check.StateChanged);
+        Assert.IsNull(check.DirectMessage);
+        Assert.AreEqual(3, ReadMessage(engine.CreateSnapshotMessage(players[0])).Snapshot!.Street);
+    }
+
+    [TestMethod]
+    public void BotTurn_WithNoBetDueChecksAndAdvancesToFlop()
+    {
+        var engine = new PokerTableEngine(Guid.NewGuid(), allowBots: true);
+        var player = Guid.NewGuid();
+        engine.AddMember(player, "Player", isSpectator: false);
+        engine.HandleCommand(player, new PokerClientCommand
+        {
+            Type = "sit",
+            SeatIndex = 0,
+            BuyInAmount = 300
+        });
+        engine.HandleCommand(player, new PokerClientCommand
+        {
+            Type = "addBot",
+            BuyInAmount = 300
+        });
+        engine.Tick(1.3f);
+
+        var preflop = ReadMessage(engine.CreateSnapshotMessage(player)).Snapshot!;
+        Assert.AreEqual(0, preflop.TurnSeat);
+        Assert.IsGreaterThan(0L, preflop.CallAmountNeeded);
+        var call = engine.HandleCommand(player, new PokerClientCommand
+        {
+            Type = "action",
+            HandId = preflop.HandId,
+            SequenceNumber = 1,
+            ActionType = 2,
+            TargetAmount = preflop.CallAmountNeeded
+        });
+        Assert.IsTrue(call.StateChanged);
+
+        engine.Tick(1f);
+
+        var afterBot = ReadMessage(engine.CreateSnapshotMessage(player)).Snapshot!;
+        Assert.AreEqual(3, afterBot.Street);
+        Assert.AreEqual("Bot Check", afterBot.Seats.Single(seat => seat.IsBot).LastActionLabel);
+    }
+
+    [TestMethod]
     public void Sit_PreservesChosenAvatarAndVictoryAnimIdsRegardlessOfSeat()
     {
         var engine = new PokerTableEngine(Guid.NewGuid(), allowBots: false);

@@ -150,3 +150,13 @@ public sealed record StoreCheckoutResultResponse(
     int TotalCents,
     IReadOnlyList<string> AcquiredSlugs,
     string Message);
+
+/// <summary>
+/// Admin request to toggle whether a store game appears in the Home featured carousel.
+/// </summary>
+public sealed record SetGameFeaturedRequest(bool IsFeatured);
+
+/// <summary>
+/// Response returned after updating a game's featured status.
+/// </summary>
+public sealed record SetGameFeaturedResponse(string Slug, bool IsFeatured);

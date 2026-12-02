@@ -140,6 +140,8 @@ builder.Services.AddSingleton<IValidateOptions<WalletOptions>, WalletOptionsVali
 builder.Services.AddOptions<WalletOptions>()
     .BindConfiguration(WalletOptions.SectionName)
     .ValidateOnStart();
+builder.Services.Configure<PlatformAdminOptions>(
+    builder.Configuration.GetSection(PlatformAdminOptions.SectionName));
 builder.Services.AddOptions<JwtOptions>()
     .BindConfiguration(JwtOptions.SectionName)
     .ValidateOnStart();

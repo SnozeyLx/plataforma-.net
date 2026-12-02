@@ -65,6 +65,31 @@ function GameDetailClient({ slug }: { slug: string }) {
     targetWindow.postMessage({ type: "onfire:audio", muted, volume }, "*");
   }, []);
 
+  const syncWebGlAuth = useCallback(async () => {
+    const targetWindow = webGlIframeRef.current?.contentWindow;
+    if (!targetWindow || !webGlUrl || !user) return;
+    let targetOrigin: string;
+    try {
+      targetOrigin = new URL(webGlUrl).origin;
+    } catch {
+      return;
+    }
+
+    try {
+      const response = await fetch("/api/auth/game-token", { cache: "no-store" });
+      if (!response.ok) return;
+      const body = (await response.json().catch(() => null)) as { accessToken?: string | null } | null;
+      if (body?.accessToken) {
+        targetWindow.postMessage(
+          { type: "onfire:auth", accessToken: body.accessToken },
+          targetOrigin,
+        );
+      }
+    } catch {
+      // Fall back to in-game login when token retrieval fails.
+    }
+  }, [user, webGlUrl]);
+
   useEffect(() => {
     function onFullscreenChange() {
       setIsFullscreen(document.fullscreenElement === playerContainerRef.current);
@@ -80,16 +105,24 @@ function GameDetailClient({ slug }: { slug: string }) {
 
   useEffect(() => {
     if (!isWebGlActive || !webGlUrl) return;
+    void syncWebGlAuth();
+  }, [isWebGlActive, syncWebGlAuth, webGlUrl]);
+
+  useEffect(() => {
+    if (!isWebGlActive || !webGlUrl) return;
     function onMessage(event: MessageEvent) {
       if (event.source !== webGlIframeRef.current?.contentWindow) return;
       const data = event.data as { type?: string } | null;
       if (data?.type === "onfire:ready") {
         syncWebGlAudio(webGlMuted, webGlVolume);
+        void syncWebGlAuth();
+      } else if (data?.type === "onfire:request-auth") {
+        void syncWebGlAuth();
       }
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [isWebGlActive, syncWebGlAudio, webGlMuted, webGlUrl, webGlVolume]);
+  }, [isWebGlActive, syncWebGlAudio, syncWebGlAuth, webGlMuted, webGlUrl, webGlVolume]);
 
   useEffect(() => {
     let active = true;
@@ -428,7 +461,10 @@ function GameDetailClient({ slug }: { slug: string }) {
                       ref={webGlIframeRef}
                       src={webGlUrl}
                       title={`WebGL ${detail.title}`}
-                      onLoad={() => syncWebGlAudio(webGlMuted, webGlVolume)}
+                      onLoad={() => {
+                        syncWebGlAudio(webGlMuted, webGlVolume);
+                        void syncWebGlAuth();
+                      }}
                       scrolling="no"
                       className="block h-full w-full border-0 bg-black"
                       allow="autoplay; fullscreen; gamepad"

@@ -67,6 +67,11 @@ public interface IStoreCatalogService
         IReadOnlyList<string> gameSlugs,
         string? paymentMethod,
         CancellationToken cancellationToken);
+
+    Task<bool> SetGameFeaturedAsync(
+        string slug,
+        bool isFeatured,
+        CancellationToken cancellationToken);
 }
 
 public enum StoreCheckoutStatus

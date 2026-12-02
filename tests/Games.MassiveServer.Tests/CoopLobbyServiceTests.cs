@@ -1,0 +1,218 @@
+using Games.MassiveServer.Contracts;
+using Games.MassiveServer.Services;
+
+namespace Games.MassiveServer.Tests;
+
+[TestClass]
+public sealed class CoopLobbyServiceTests
+{
+    [TestMethod]
+    public void Create_AddsHostAsPlayerAndReturnsCounts()
+    {
+        var service = CreateService(new AdjustableTimeProvider(
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+        var hostId = Guid.NewGuid();
+
+        var result = service.Create(hostId, "Host", "Friday Night Poker");
+
+        Assert.AreEqual(CoopLobbyOperationStatus.Success, result.Status);
+        Assert.IsNotNull(result.Lobby);
+        Assert.AreEqual("player", result.Lobby.MyRole);
+        Assert.AreEqual(1, result.Lobby.PlayerCount);
+        Assert.AreEqual(0, result.Lobby.SpectatorCount);
+        Assert.IsTrue(result.Lobby.Members[0].IsHost);
+    }
+
+    [TestMethod]
+    public void CreateAndJoin_StoresPrivateRoomSettingsAndChecksPassword()
+    {
+        var service = CreateService(new AdjustableTimeProvider(
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+        var hostId = Guid.NewGuid();
+        var created = service.Create(
+            hostId,
+            "Host",
+            "Private Poker",
+            isPrivate: true,
+            password: "table123",
+            gameMode: "POKER",
+            allowBots: true);
+
+        Assert.AreEqual(CoopLobbyOperationStatus.Success, created.Status);
+        Assert.IsTrue(created.Lobby!.IsPrivate);
+        Assert.AreEqual("poker", created.Lobby.GameMode);
+        Assert.IsTrue(created.Lobby.AllowBots);
+
+        var wrongPassword = service.Join(
+            created.Lobby.LobbyId,
+            Guid.NewGuid(),
+            "Guest",
+            CoopLobbyRole.Player,
+            "incorrect");
+        var validPassword = service.Join(
+            created.Lobby.LobbyId,
+            Guid.NewGuid(),
+            "Guest",
+            CoopLobbyRole.Player,
+            "table123");
+
+        Assert.AreEqual(CoopLobbyOperationStatus.InvalidPassword, wrongPassword.Status);
+        Assert.AreEqual(CoopLobbyOperationStatus.Success, validPassword.Status);
+    }
+
+    [TestMethod]
+    public void Create_RejectsMissingPrivatePasswordAndUnsupportedGameMode()
+    {
+        var service = CreateService(new AdjustableTimeProvider(
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+
+        var missingPassword = service.Create(
+            Guid.NewGuid(),
+            "Host",
+            "Private Poker",
+            isPrivate: true);
+        var unsupportedMode = service.Create(
+            Guid.NewGuid(),
+            "Host",
+            "Other Game",
+            gameMode: "blackjack");
+
+        Assert.AreEqual(CoopLobbyOperationStatus.InvalidPassword, missingPassword.Status);
+        Assert.AreEqual(CoopLobbyOperationStatus.UnsupportedGameMode, unsupportedMode.Status);
+    }
+
+    [TestMethod]
+    public void Join_TracksPlayerAndSpectatorCountsAndEnforcesPlayerCapacity()
+    {
+        var service = CreateService(new AdjustableTimeProvider(
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+        var created = service.Create(Guid.NewGuid(), "Host", "Friday Night Poker");
+        var lobbyId = created.Lobby!.LobbyId;
+
+        for (var index = 0; index < CoopLobbyService.PlayerCapacity - 1; index++)
+        {
+            var result = service.Join(
+                lobbyId,
+                Guid.NewGuid(),
+                $"Player {index}",
+                CoopLobbyRole.Player);
+            Assert.AreEqual(CoopLobbyOperationStatus.Success, result.Status);
+        }
+
+        var spectator = service.Join(
+            lobbyId,
+            Guid.NewGuid(),
+            "Spectator",
+            CoopLobbyRole.Spectator);
+        var extraPlayer = service.Join(
+            lobbyId,
+            Guid.NewGuid(),
+            "Extra Player",
+            CoopLobbyRole.Player);
+        var lobby = service.Get(lobbyId, Guid.Empty);
+
+        Assert.AreEqual(CoopLobbyOperationStatus.Success, spectator.Status);
+        Assert.AreEqual(CoopLobbyOperationStatus.RoleCapacityReached, extraPlayer.Status);
+        Assert.AreEqual(CoopLobbyService.PlayerCapacity, lobby?.PlayerCount);
+        Assert.AreEqual(1, lobby?.SpectatorCount);
+    }
+
+    [TestMethod]
+    public void Join_EnforcesSpectatorCapacity()
+    {
+        var service = CreateService(new AdjustableTimeProvider(
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+        var lobby = service.Create(Guid.NewGuid(), "Host", "Friday Night Poker").Lobby!;
+
+        for (var index = 0; index < CoopLobbyService.SpectatorCapacity; index++)
+        {
+            var result = service.Join(
+                lobby.LobbyId,
+                Guid.NewGuid(),
+                $"Spectator {index}",
+                CoopLobbyRole.Spectator);
+            Assert.AreEqual(CoopLobbyOperationStatus.Success, result.Status);
+        }
+
+        var extraSpectator = service.Join(
+            lobby.LobbyId,
+            Guid.NewGuid(),
+            "Extra Spectator",
+            CoopLobbyRole.Spectator);
+
+        Assert.AreEqual(CoopLobbyOperationStatus.RoleCapacityReached, extraSpectator.Status);
+        Assert.AreEqual(CoopLobbyService.SpectatorCapacity, service.Get(lobby.LobbyId, Guid.Empty)?.SpectatorCount);
+    }
+
+    [TestMethod]
+    public void Join_IsIdempotentForSameRoomAndRejectsMembershipInAnotherRoom()
+    {
+        var service = CreateService(new AdjustableTimeProvider(
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+        var userId = Guid.NewGuid();
+        var firstLobby = service.Create(userId, "Host", "First Room").Lobby!;
+        var secondLobby = service.Create(Guid.NewGuid(), "Host 2", "Second Room").Lobby!;
+
+        var repeatedJoin = service.Join(
+            firstLobby.LobbyId,
+            userId,
+            "Host",
+            CoopLobbyRole.Player);
+        var otherRoomJoin = service.Join(
+            secondLobby.LobbyId,
+            userId,
+            "Host",
+            CoopLobbyRole.Player);
+
+        Assert.AreEqual(CoopLobbyOperationStatus.Success, repeatedJoin.Status);
+        Assert.AreEqual(1, repeatedJoin.Lobby?.PlayerCount);
+        Assert.AreEqual(CoopLobbyOperationStatus.AlreadyInLobby, otherRoomJoin.Status);
+    }
+
+    [TestMethod]
+    public void EmptyRoom_ExpiresOneMinuteAfterLastMemberLeaseEnds()
+    {
+        var timeProvider = new AdjustableTimeProvider(
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var service = CreateService(timeProvider);
+        var hostId = Guid.NewGuid();
+        var lobby = service.Create(hostId, "Host", "Friday Night Poker").Lobby!;
+
+        timeProvider.Advance(TimeSpan.FromSeconds(21));
+
+        Assert.IsFalse(service.Heartbeat(lobby.LobbyId, hostId));
+        Assert.AreEqual(0, service.Get(lobby.LobbyId, hostId)?.PlayerCount);
+        Assert.HasCount(1, service.List());
+
+        timeProvider.Advance(TimeSpan.FromMinutes(1));
+        Assert.IsNull(service.Get(lobby.LobbyId, hostId));
+        Assert.IsEmpty(service.List());
+    }
+
+    [TestMethod]
+    public void Leave_PromotesAnotherMemberAndRemovesRoomAfterLastMemberLeaves()
+    {
+        var service = CreateService(new AdjustableTimeProvider(
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+        var hostId = Guid.NewGuid();
+        var memberId = Guid.NewGuid();
+        var lobby = service.Create(hostId, "Host", "Friday Night Poker").Lobby!;
+        service.Join(lobby.LobbyId, memberId, "Member", CoopLobbyRole.Player);
+
+        Assert.IsTrue(service.Leave(lobby.LobbyId, hostId));
+        Assert.IsTrue(service.Get(lobby.LobbyId, memberId)?.Members[0].IsHost);
+        Assert.IsTrue(service.Leave(lobby.LobbyId, memberId));
+        Assert.AreEqual(0, service.Get(lobby.LobbyId, memberId)?.PlayerCount);
+    }
+
+    private static CoopLobbyService CreateService(TimeProvider timeProvider) => new(timeProvider);
+
+    private sealed class AdjustableTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        private DateTimeOffset _utcNow = utcNow;
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+
+        public void Advance(TimeSpan amount) => _utcNow = _utcNow.Add(amount);
+    }
+}

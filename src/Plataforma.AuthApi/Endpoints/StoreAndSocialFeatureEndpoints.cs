@@ -1,9 +1,13 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Options;
+using Plataforma.AuthApi.Configuration;
 using Plataforma.AuthApi.Contracts;
 using Plataforma.AuthApi.Services;
 using Plataforma.AuthApi.Services.Wallets;
+using Plataforma.Database.Identity;
 
 namespace Plataforma.AuthApi.Endpoints;
 
@@ -48,6 +52,16 @@ public static class StoreAndSocialFeatureEndpoints
             .Produces(StatusCodes.Status402PaymentRequired)
             .Produces(StatusCodes.Status404NotFound)
             .ProducesValidationProblem();
+
+        storeGroup.MapPut("/games/{slug}/featured", SetGameFeaturedAsync)
+            .WithName("SetStoreGameFeatured")
+            .WithSummary("Marks or unmarks a published game as featured in the Home hero carousel (admin only)")
+            .RequireAuthorization()
+            .Accepts<SetGameFeaturedRequest>("application/json")
+            .Produces<SetGameFeaturedResponse>()
+            .Produces(StatusCodes.Status401Unauthorized)
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound);
 
         var studiosGroup = endpoints.MapGroup("/api/studios")
             .WithTags("Studios")
@@ -413,6 +427,37 @@ public static class StoreAndSocialFeatureEndpoints
                     statusCode: StatusCodes.Status402PaymentRequired),
             _ => TypedResults.Problem(statusCode: StatusCodes.Status500InternalServerError)
         };
+
+    private static async Task<IResult> SetGameFeaturedAsync(
+        string slug,
+        SetGameFeaturedRequest? request,
+        ClaimsPrincipal principal,
+        UserManager<ApplicationUser> userManager,
+        IOptions<PlatformAdminOptions> adminOptions,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        if (!await AdminAuthorizationHelper.IsAdminAsync(
+                principal,
+                userId.Value,
+                adminOptions.Value,
+                userManager))
+        {
+            return TypedResults.Forbid();
+        }
+
+        var isFeatured = request?.IsFeatured ?? false;
+        var updated = await storeService.SetGameFeaturedAsync(slug, isFeatured, cancellationToken);
+        return updated
+            ? TypedResults.Ok(new SetGameFeaturedResponse(slug.Trim(), isFeatured))
+            : TypedResults.NotFound();
+    }
 
     private static Guid? TryGetUserId(ClaimsPrincipal principal) =>
         Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var userId)

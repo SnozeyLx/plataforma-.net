@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 675" role="img" aria-labelledby="title">
+  <title id="title">Poker Party — Texas Hold'em no bar do porão</title>
+  <defs>
+    <linearGradient id="wall" x2="0" y2="1">
+      <stop stop-color="#202b35"/>
+      <stop offset="1" stop-color="#111820"/>
+    </linearGradient>
+    <linearGradient id="felt" x2="0" y2="1">
+      <stop stop-color="#177263"/>
+      <stop offset="1" stop-color="#0b443d"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#f8c56d" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#f8c56d" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="180%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="15"/>
+      <feOffset dy="16"/>
+      <feComponentTransfer><feFuncA type="linear" slope=".45"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="1200" height="675" fill="url(#wall)"/>
+  <circle cx="600" cy="320" r="430" fill="url(#glow)"/>
+  <path d="M0 486h1200v189H0z" fill="#422c24"/>
+  <path d="M0 515h1200M0 570h1200M0 625h1200" stroke="#674639" stroke-width="8" opacity=".58"/>
+  <path d="M100 103h1000v26H100zM150 130v170m900-170v170" fill="none" stroke="#765638" stroke-width="13" opacity=".8"/>
+  <path d="M185 169h270v145H185zM745 169h270v145H745z" fill="#162129" stroke="#8a6544" stroke-width="8"/>
+  <path d="M211 193h218v96H211zm558 0h218v96H769z" fill="#253a3a"/>
+  <path d="M233 262q77-105 154 0M788 262q77-105 154 0" fill="none" stroke="#c69958" stroke-width="5" opacity=".75"/>
+  <g filter="url(#shadow)">
+    <ellipse cx="600" cy="432" rx="376" ry="149" fill="#211914"/>
+    <ellipse cx="600" cy="406" rx="359" ry="133" fill="url(#felt)" stroke="#d4a65d" stroke-width="12"/>
+    <ellipse cx="600" cy="406" rx="322" ry="105" fill="none" stroke="#e8c67a" stroke-width="3" opacity=".75"/>
+  </g>
+  <g transform="translate(480 367) rotate(-8)">
+    <rect width="74" height="106" rx="9" fill="#fff9ed"/>
+    <path d="M14 18h16v16H14zm0 48 8-13 8 13-8 9z" fill="#ad2934"/>
+    <text x="15" y="53" font-family="Georgia,serif" font-size="24" fill="#ad2934">A</text>
+  </g>
+  <g transform="translate(560 360) rotate(-2)">
+    <rect width="74" height="106" rx="9" fill="#fff9ed"/>
+    <path d="M14 18h16v16H14zm0 48 8-13 8 13-8 9z" fill="#202c39"/>
+    <text x="15" y="53" font-family="Georgia,serif" font-size="24" fill="#202c39">K</text>
+  </g>
+  <g transform="translate(650 376) rotate(7)">
+    <circle cx="27" cy="27" r="25" fill="#b3333d" stroke="#f3d9a2" stroke-width="5"/>
+    <circle cx="27" cy="27" r="14" fill="none" stroke="#f3d9a2" stroke-width="3"/>
+    <circle cx="72" cy="37" r="25" fill="#d4a34e" stroke="#fff0c8" stroke-width="5"/>
+    <circle cx="72" cy="37" r="14" fill="none" stroke="#fff0c8" stroke-width="3"/>
+  </g>
+  <text x="600" y="88" text-anchor="middle" fill="#f3ce88" font-family="Georgia,serif" font-size="22" letter-spacing="8">VERTEX LAB STUDIO APRESENTA</text>
+  <text x="600" y="584" text-anchor="middle" fill="#fff6e6" font-family="Georgia,serif" font-weight="700" font-size="78" letter-spacing="8">POKER PARTY</text>
+  <text x="600" y="626" text-anchor="middle" fill="#e1bd7f" font-family="Arial,sans-serif" font-size="20" letter-spacing="4">SUA MESA. SUAS REGRAS. SUA PARTIDA.</text>
+</svg>

@@ -11,4 +11,7 @@ public sealed record MatchmakingTicketResponse(
     int? ServerPort,
     string? ConnectionTicket,
     string? SessionKeyBase64 = null,
-    string? WebSocketUrl = null);
+    string? WebSocketUrl = null,
+    Guid? LobbyId = null,
+    string? Role = null,
+    bool AllowBots = false);

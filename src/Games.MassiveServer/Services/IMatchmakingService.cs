@@ -8,6 +8,15 @@ public interface IMatchmakingService
     /// <summary>Creates or returns the active queue ticket for a player.</summary>
     MatchmakingTicketResponse Enqueue(Guid userId, string? playerName = null);
 
+    /// <summary>Creates a ready connection ticket scoped to an existing room.</summary>
+    MatchmakingTicketResponse? EnqueueForLobby(
+        Guid userId,
+        string? playerName,
+        Guid lobbyId,
+        string gameCode,
+        bool isSpectator,
+        bool allowBots = false);
+
     /// <summary>Returns a player's queue ticket when it belongs to that player.</summary>
     MatchmakingTicketResponse? GetTicket(Guid userId, Guid ticketId);
 
@@ -36,4 +45,8 @@ public sealed record PlayerConnection(
     Guid UserId,
     Guid MatchId,
     string? PlayerName = null,
-    byte[]? UdpSessionKey = null);
+    byte[]? UdpSessionKey = null,
+    Guid? LobbyId = null,
+    string? GameCode = null,
+    bool IsSpectator = false,
+    bool AllowBots = false);

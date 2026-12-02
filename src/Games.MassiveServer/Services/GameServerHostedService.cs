@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Games.MassiveServer.Configuration;
 using LiteNetLib;
 using LiteNetLib.Utils;
@@ -52,6 +53,7 @@ public sealed class GameServerHostedService : BackgroundService
     private readonly IMatchmakingService _matchmakingService;
     private readonly ILogger<GameServerHostedService> _logger;
     private readonly GameServerOptions _options;
+    private long _lastPokerTickMs;
 
     /// <summary>Creates a dual-transport UDP/WebSocket game server hosted service.</summary>
     public GameServerHostedService(
@@ -451,13 +453,22 @@ public sealed class GameServerHostedService : BackgroundService
         if (session.HasJoined && _rooms.TryGetValue(session.Connection.MatchId, out var room))
         {
             room.Remove(session);
+            room.PokerEngine?.RemoveMember(session.Connection.UserId);
             if (room.IsEmpty)
             {
-                _rooms.Remove(session.Connection.MatchId);
+                if (room.IsLobbyMatch)
+                {
+                    room.EmptySinceMs = Environment.TickCount64;
+                }
+                else
+                {
+                    _rooms.Remove(session.Connection.MatchId);
+                }
             }
             else
             {
                 BroadcastPlayerLeft(room, session);
+                BroadcastPokerSnapshots(room);
             }
         }
 
@@ -647,7 +658,7 @@ public sealed class GameServerHostedService : BackgroundService
 
         if (!_rooms.TryGetValue(session.Connection.MatchId, out var room))
         {
-            room = new MatchRoom();
+            room = new MatchRoom(session.Connection.LobbyId is not null);
             _rooms.Add(session.Connection.MatchId, room);
         }
 
@@ -658,7 +669,18 @@ public sealed class GameServerHostedService : BackgroundService
         }
 
         session.HasJoined = true;
+        room.EmptySinceMs = null;
         _pendingHandshakeSessions.Remove(session);
+        if (IsPokerGame(session.Connection.GameCode))
+        {
+            room.PokerEngine ??= new PokerTableEngine(
+                session.Connection.MatchId,
+                session.Connection.AllowBots);
+            room.PokerEngine.AddMember(
+                session.Connection.UserId,
+                session.DisplayName,
+                session.Connection.IsSpectator);
+        }
 
         SendHandshakeAccepted(session);
 
@@ -684,6 +706,8 @@ public sealed class GameServerHostedService : BackgroundService
 
             SendPlayerJoined(existing, session);
         }
+
+        BroadcastPokerSnapshots(room);
     }
 
     private void HandlePlayerState(
@@ -694,6 +718,12 @@ public sealed class GameServerHostedService : BackgroundService
         if (!session.HasJoined)
         {
             DisconnectMalformedSession(session, "state packet arrived before the hello handshake");
+            return;
+        }
+
+        if (session.Connection.IsSpectator)
+        {
+            DisconnectMalformedSession(session, "spectators cannot send player state");
             return;
         }
 
@@ -780,7 +810,33 @@ public sealed class GameServerHostedService : BackgroundService
             return;
         }
 
+        if (session.Connection.IsSpectator && room.PokerEngine is null)
+        {
+            DisconnectMalformedSession(session, "spectators cannot send game data");
+            return;
+        }
+
         var scope = reader.GetByte();
+        if (room.PokerEngine is not null)
+        {
+            if (scope != GameDataScopeBroadcast)
+            {
+                DisconnectMalformedSession(session, "poker game data must use the broadcast request scope");
+                return;
+            }
+
+            var pokerPayloadLength = reader.AvailableBytes;
+            if (pokerPayloadLength <= 0 || pokerPayloadLength > _options.MaximumGameDataBytes)
+            {
+                DisconnectMalformedSession(session, "poker command payload size is out of range");
+                return;
+            }
+
+            reader.GetBytes(_gameDataScratch, pokerPayloadLength);
+            HandlePokerGameData(session, room, pokerPayloadLength);
+            return;
+        }
+
         PlayerSession? unicastRecipient = null;
         if (scope == GameDataScopeUnicast)
         {
@@ -1033,6 +1089,84 @@ public sealed class GameServerHostedService : BackgroundService
         target.Send(_v1Writer, deliveryMethod);
     }
 
+    private void HandlePokerGameData(PlayerSession sender, MatchRoom room, int payloadLength)
+    {
+        try
+        {
+            var command = PokerTableEngine.ParseCommand(_gameDataScratch.AsSpan(0, payloadLength));
+            if (command is null || string.IsNullOrWhiteSpace(command.Type))
+            {
+                DisconnectMalformedSession(sender, "poker command was empty or invalid");
+                return;
+            }
+
+            var result = room.PokerEngine!.HandleCommand(sender.Connection.UserId, command);
+            if (result.DirectMessage is { Length: > 0 } directMessage)
+            {
+                SendServerGameData(sender, directMessage);
+            }
+
+            if (result.StateChanged)
+            {
+                BroadcastPokerSnapshots(room);
+            }
+        }
+        catch (JsonException exception)
+        {
+            _logger.LogDebug(exception, "Disconnected a peer that sent invalid poker JSON.");
+            DisconnectMalformedSession(sender, "poker command JSON was invalid");
+        }
+    }
+
+    private void BroadcastPokerSnapshots(MatchRoom room)
+    {
+        if (room.PokerEngine is null)
+        {
+            return;
+        }
+
+        foreach (var target in room.JoinedSessions)
+        {
+            SendServerGameData(
+                target,
+                room.PokerEngine.CreateSnapshotMessage(target.Connection.UserId));
+        }
+    }
+
+    private void SendServerGameData(PlayerSession target, ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length <= 0 || payload.Length > _options.MaximumGameDataBytes)
+        {
+            _logger.LogWarning(
+                "Could not send an authoritative poker message because its payload size ({PayloadLength}) is out of range.",
+                payload.Length);
+            DisconnectMalformedSession(target, "authoritative poker message exceeded the payload limit");
+            return;
+        }
+
+        var data = payload.ToArray();
+        if (target.IsEncryptedV2)
+        {
+            _v2PlaintextWriter.Reset();
+            _v2PlaintextWriter.Put(ProtocolV2Marker);
+            _v2PlaintextWriter.Put(ServerGameData);
+            _v2PlaintextWriter.Put(ushort.MaxValue);
+            _v2PlaintextWriter.Put(data, 0, data.Length);
+            SendEncryptedV2(target, _v2PlaintextWriter, DeliveryMethod.ReliableOrdered);
+            return;
+        }
+
+        _v1Writer.Reset();
+        _v1Writer.Put(ProtocolMarker);
+        _v1Writer.Put(ServerGameData);
+        _v1Writer.Put("server");
+        _v1Writer.Put(data, 0, data.Length);
+        target.Send(_v1Writer, DeliveryMethod.ReliableOrdered);
+    }
+
+    private static bool IsPokerGame(string? gameCode) =>
+        string.Equals(gameCode, "poker", StringComparison.OrdinalIgnoreCase);
+
     private void BroadcastGameData(
         MatchRoom room,
         PlayerSession sender,
@@ -1150,6 +1284,33 @@ public sealed class GameServerHostedService : BackgroundService
             {
                 _pendingHandshakeSessions.RemoveAt(i);
                 DisconnectMalformedSession(session, "handshake timeout");
+            }
+        }
+
+        foreach (var matchId in _rooms
+            .Where(entry =>
+                entry.Value.IsLobbyMatch
+                && entry.Value.IsEmpty
+                && entry.Value.EmptySinceMs is long emptySinceMs
+                && nowMs - emptySinceMs >= 60_000)
+            .Select(entry => entry.Key)
+            .ToArray())
+        {
+            _rooms.Remove(matchId);
+        }
+
+        var pokerDeltaSeconds = _lastPokerTickMs == 0
+            ? 0f
+            : Math.Clamp((nowMs - _lastPokerTickMs) / 1000f, 0f, 1f);
+        _lastPokerTickMs = nowMs;
+        if (pokerDeltaSeconds > 0)
+        {
+            foreach (var room in _rooms.Values)
+            {
+                if (room.PokerEngine?.Tick(pokerDeltaSeconds) == true)
+                {
+                    BroadcastPokerSnapshots(room);
+                }
             }
         }
 
@@ -1310,7 +1471,7 @@ public sealed class GameServerHostedService : BackgroundService
             new(WsEventKind.Disconnect, channel, null, false, null);
     }
 
-    private sealed class MatchRoom
+    private sealed class MatchRoom(bool isLobbyMatch)
     {
         private readonly Dictionary<Guid, PlayerSession> _sessionsByUserId = [];
         private readonly Dictionary<ushort, PlayerSession> _sessionsBySlot = [];
@@ -1320,7 +1481,13 @@ public sealed class GameServerHostedService : BackgroundService
 
         public bool IsEmpty => JoinedSessions.Count == 0;
 
+        public bool IsLobbyMatch { get; } = isLobbyMatch;
+
+        public long? EmptySinceMs { get; set; }
+
         public bool HasDirtyStates { get; set; }
+
+        public PokerTableEngine? PokerEngine { get; set; }
 
         public bool TryAdd(PlayerSession session)
         {

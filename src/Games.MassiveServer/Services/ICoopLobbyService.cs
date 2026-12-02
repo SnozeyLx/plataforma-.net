@@ -1,0 +1,30 @@
+using Games.MassiveServer.Contracts;
+
+namespace Games.MassiveServer.Services;
+
+public interface ICoopLobbyService
+{
+    CoopLobbyOperationResult Create(
+        Guid userId,
+        string? playerName,
+        string? lobbyName,
+        bool isPrivate = false,
+        string? password = null,
+        string? gameMode = "poker",
+        bool allowBots = false);
+
+    IReadOnlyList<CoopLobbySummaryResponse> List();
+
+    CoopLobbyResponse? Get(Guid lobbyId, Guid userId);
+
+    CoopLobbyOperationResult Join(
+        Guid lobbyId,
+        Guid userId,
+        string? playerName,
+        CoopLobbyRole role,
+        string? password = null);
+
+    bool Leave(Guid lobbyId, Guid userId);
+
+    bool Heartbeat(Guid lobbyId, Guid userId);
+}

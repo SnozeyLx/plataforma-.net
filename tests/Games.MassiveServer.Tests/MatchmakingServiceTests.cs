@@ -81,6 +81,36 @@ public sealed class MatchmakingServiceTests
     }
 
     [TestMethod]
+    public void EnqueueForLobby_AssignsMembersToSharedRoomMatchAndMarksSpectatorsReadOnly()
+    {
+        var (service, _) = CreateService(minPlayers: 2, maxPlayers: 9);
+        var lobbyId = Guid.NewGuid();
+        var playerId = Guid.NewGuid();
+        var spectatorId = Guid.NewGuid();
+
+        var playerTicket = service.EnqueueForLobby(playerId, "Player", lobbyId, "poker", isSpectator: false, allowBots: true);
+        var duplicateTicket = service.EnqueueForLobby(playerId, "Player", lobbyId, "poker", isSpectator: false, allowBots: true);
+        var spectatorTicket = service.EnqueueForLobby(spectatorId, "Observer", lobbyId, "poker", isSpectator: true, allowBots: true);
+
+        Assert.IsNotNull(playerTicket);
+        Assert.IsNotNull(spectatorTicket);
+        Assert.AreEqual(playerTicket.TicketId, duplicateTicket?.TicketId);
+        Assert.AreEqual(playerTicket.MatchId, spectatorTicket.MatchId);
+        Assert.AreEqual(lobbyId, spectatorTicket.LobbyId);
+        Assert.AreEqual("spectator", spectatorTicket.Role);
+        Assert.AreEqual("poker", spectatorTicket.GameCode);
+        Assert.IsTrue(spectatorTicket.AllowBots);
+
+        Assert.IsNotNull(spectatorTicket.ConnectionTicket);
+        Assert.IsTrue(service.TryConsumeConnectionTicket(
+            spectatorTicket.ConnectionTicket,
+            out var spectatorConnection));
+        Assert.AreEqual(lobbyId, spectatorConnection.LobbyId);
+        Assert.IsTrue(spectatorConnection.IsSpectator);
+        Assert.IsTrue(spectatorConnection.AllowBots);
+    }
+
+    [TestMethod]
     public void ProcessQueue_MoreThanFiftyPlayers_CreatesSeparateMatchesWithinCapacity()
     {
         var (service, _) = CreateService(

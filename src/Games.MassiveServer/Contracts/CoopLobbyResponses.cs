@@ -1,0 +1,59 @@
+namespace Games.MassiveServer.Contracts;
+
+public enum CoopLobbyRole
+{
+    Player,
+    Spectator
+}
+
+public enum CoopLobbyOperationStatus
+{
+    Success,
+    InvalidName,
+    InvalidPassword,
+    UnsupportedGameMode,
+    NotFound,
+    AlreadyInLobby,
+    RoleCapacityReached,
+    ServiceCapacityReached
+}
+
+public sealed record CoopLobbyOperationResult(
+    CoopLobbyOperationStatus Status,
+    CoopLobbyResponse? Lobby = null);
+
+public sealed record CoopLobbyListResponse(
+    IReadOnlyList<CoopLobbySummaryResponse> Lobbies);
+
+public sealed record CoopLobbySummaryResponse(
+    Guid LobbyId,
+    string Name,
+    string HostName,
+    int PlayerCount,
+    int PlayerCapacity,
+    int SpectatorCount,
+    int SpectatorCapacity,
+    DateTimeOffset CreatedAt,
+    bool IsPrivate,
+    string GameMode,
+    bool AllowBots);
+
+public sealed record CoopLobbyMemberResponse(
+    string Name,
+    string Role,
+    bool IsHost);
+
+public sealed record CoopLobbyResponse(
+    Guid LobbyId,
+    string Name,
+    string HostName,
+    int PlayerCount,
+    int PlayerCapacity,
+    int SpectatorCount,
+    int SpectatorCapacity,
+    DateTimeOffset CreatedAt,
+    string? MyRole,
+    IReadOnlyList<CoopLobbyMemberResponse> Members,
+    bool IsPrivate,
+    string GameMode,
+    bool AllowBots);

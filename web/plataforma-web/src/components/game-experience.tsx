@@ -23,6 +23,7 @@ const platformOptions: {
     symbol: "MOB",
   },
 ];
+const connectedGameSlugs = new Set(["dash-and-crash", "poker-party"]);
 
 const launcherPlatforms = [
   { id: "windows", label: "Windows x64" },
@@ -80,7 +81,7 @@ function isLauncherDownloadAccess(value: unknown): value is { url: string } {
 }
 
 export function GameExperience({ game }: { game: StoreGame }) {
-  const isConnectedGame = game.slug === "dash-and-crash";
+  const isConnectedGame = connectedGameSlugs.has(game.slug);
   const [demoOwnership, setDemoOwnership] = useState(false);
   const [serverOwnership, setServerOwnership] = useState(false);
   const [serverWindowsAvailable, setServerWindowsAvailable] = useState(false);
@@ -335,7 +336,11 @@ export function GameExperience({ game }: { game: StoreGame }) {
               src={game.image}
             />
             <span className="game-detail-art-badge">
-              {game.sandboxAccess ? "JOGO DE TESTE" : "JOGO DE DEMONSTRAÇÃO"}
+              {isConnectedGame
+                ? "JOGO PUBLICADO"
+                : game.sandboxAccess
+                  ? "JOGO DE TESTE"
+                  : "JOGO DE DEMONSTRAÇÃO"}
             </span>
           </div>
           <div className="game-detail-summary">

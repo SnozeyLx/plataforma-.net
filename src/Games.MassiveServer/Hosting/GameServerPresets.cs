@@ -19,7 +19,9 @@ public static class GameServerPresets
         MaxPlayers: 10,
         UdpPort: 9051,
         MatchStartDelaySeconds: 2,
-        PersistentWorld: false);
+        PersistentWorld: false,
+        SupportsRoomLobbies: true,
+        MaximumGameDataBytes: 4096);
 }
 
 /// <summary>Describes the default matchmaking and transport settings for a game mode.</summary>
@@ -29,10 +31,14 @@ public static class GameServerPresets
 /// <param name="UdpPort">The local UDP port used by the game server.</param>
 /// <param name="MatchStartDelaySeconds">The delay used to collect players after the minimum is reached.</param>
 /// <param name="PersistentWorld">Whether players may join an active match until its capacity is reached.</param>
+/// <param name="SupportsRoomLobbies">Whether this game mode exposes authenticated custom room endpoints.</param>
+/// <param name="MaximumGameDataBytes">The maximum custom game message size accepted by this server.</param>
 public sealed record GameServerPreset(
     string GameCode,
     int MinPlayers,
     int MaxPlayers,
     int UdpPort,
     int MatchStartDelaySeconds,
-    bool PersistentWorld);
+    bool PersistentWorld,
+    bool SupportsRoomLobbies = false,
+    int MaximumGameDataBytes = 1024);

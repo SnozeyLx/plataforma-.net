@@ -9,6 +9,9 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Plataforma.AuthApi.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\Plataforma.Core\Plataforma.Core.csproj" />
     <ProjectReference Include="..\Plataforma.Database\Plataforma.Database.csproj" />
   </ItemGroup>

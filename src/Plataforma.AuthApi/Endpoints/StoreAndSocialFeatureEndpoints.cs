@@ -3,6 +3,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Plataforma.AuthApi.Contracts;
 using Plataforma.AuthApi.Services;
+using Plataforma.AuthApi.Services.Wallets;
 
 namespace Plataforma.AuthApi.Endpoints;
 
@@ -358,6 +359,7 @@ public static class StoreAndSocialFeatureEndpoints
         StoreCheckoutRequest? request,
         ClaimsPrincipal principal,
         IStoreCatalogService storeService,
+        IWalletService walletService,
         CancellationToken cancellationToken)
     {
         var userId = TryGetUserId(principal);
@@ -379,6 +381,15 @@ public static class StoreAndSocialFeatureEndpoints
             request.GameSlugs,
             request.PaymentMethod,
             cancellationToken);
+
+        // Free orders complete above; paid orders are debited from the wallet balance.
+        if (outcome.Status == StoreCheckoutStatus.PaymentRequired
+            && string.Equals(request.PaymentMethod, "wallet", StringComparison.OrdinalIgnoreCase))
+        {
+            return WalletEndpointHelpers.ToHttpResult(
+                await walletService.PurchaseGamesAsync(userId.Value, request.GameSlugs, cancellationToken));
+        }
+
         return MapCheckoutOutcome(outcome);
     }
 

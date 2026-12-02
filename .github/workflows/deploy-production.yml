@@ -14,6 +14,7 @@ on:
       - "src/Games.MassiveServer/**"
       - "src/Games.CoopServer/**"
       - "tests/Games.MassiveServer.Tests/**"
+      - "tests/Plataforma.AuthApi.Tests/**"
       - "web/plataforma-web/**"
   workflow_dispatch:
     inputs:
@@ -60,6 +61,7 @@ jobs:
           dotnet restore MinhaPlataforma.Games.sln
           dotnet build MinhaPlataforma.Games.sln --no-restore --configuration Release
           dotnet test tests/Games.MassiveServer.Tests/Games.MassiveServer.Tests.csproj --no-build --configuration Release --filter "TestCategory!=Integration"
+          dotnet test tests/Plataforma.AuthApi.Tests/Plataforma.AuthApi.Tests.csproj --no-build --configuration Release
 
       - name: Setup Node.js and check portal
         uses: actions/setup-node@v4

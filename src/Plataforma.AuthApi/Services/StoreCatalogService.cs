@@ -568,11 +568,7 @@ public sealed class StoreCatalogService(
                 continue;
             }
 
-            var effectivePriceCents = game.DiscountPercent > 0
-                ? (int)Math.Round(game.PriceCents * (100 - Math.Clamp(game.DiscountPercent, 0, 100)) / 100.0)
-                : game.PriceCents;
-
-            totalCents += Math.Max(0, effectivePriceCents);
+            totalCents += StorePricing.GetEffectivePriceCents(game.PriceCents, game.DiscountPercent);
         }
 
         if (totalCents > 0)
@@ -580,7 +576,7 @@ public sealed class StoreCatalogService(
             return new StoreCheckoutOutcome(
                 StoreCheckoutStatus.PaymentRequired,
                 ErrorMessage:
-                $"O valor total é R$ {totalCents / 100.0:0.00}. Itens pagos aguardam a integração do gateway de pagamentos; jogos gratuitos (R$ 0,00) são liberados sem exigir saldo.");
+                $"O valor total é {StorePricing.FormatBrl(totalCents)}. Pague com o saldo da carteira para concluir o pedido.");
         }
 
         var nowUtc = timeProvider.GetUtcNow().UtcDateTime;

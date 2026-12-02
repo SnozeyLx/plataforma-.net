@@ -93,6 +93,33 @@ public sealed class PlatformDbContext(
     /// </summary>
     public DbSet<UserNotification> UserNotifications => Set<UserNotification>();
 
+    /// <summary>Gets the player wallets (balances).</summary>
+    public DbSet<Wallet> Wallets => Set<Wallet>();
+
+    /// <summary>Gets the wallet statement lines.</summary>
+    public DbSet<WalletTransaction> WalletTransactions => Set<WalletTransaction>();
+
+    /// <summary>Gets the Pix top-ups.</summary>
+    public DbSet<WalletDeposit> WalletDeposits => Set<WalletDeposit>();
+
+    /// <summary>Gets the withdrawals to Pix keys.</summary>
+    public DbSet<WalletWithdrawal> WalletWithdrawals => Set<WalletWithdrawal>();
+
+    /// <summary>Gets the processed payment provider webhooks.</summary>
+    public DbSet<PaymentWebhookEvent> PaymentWebhookEvents => Set<PaymentWebhookEvent>();
+
+    /// <summary>Gets the item catalog.</summary>
+    public DbSet<GameItem> GameItems => Set<GameItem>();
+
+    /// <summary>Gets the item reference value history.</summary>
+    public DbSet<GameItemPriceHistory> GameItemPriceHistory => Set<GameItemPriceHistory>();
+
+    /// <summary>Gets the item copies owned by players.</summary>
+    public DbSet<UserInventoryItem> UserInventoryItems => Set<UserInventoryItem>();
+
+    /// <summary>Gets the player-to-player market listings.</summary>
+    public DbSet<MarketListing> MarketListings => Set<MarketListing>();
+
     /// <inheritdoc />
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -494,6 +521,189 @@ public sealed class PlatformDbContext(
                 .HasForeignKey(notification => notification.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
             entity.HasIndex(notification => new { notification.UserId, notification.ReadAtUtc, notification.CreatedAtUtc });
+        });
+
+        ConfigureWalletAndMarket(builder);
+    }
+
+    /// <summary>
+    /// Wallet, payments and item market. Financial rows use <see cref="DeleteBehavior.Restrict"/> so they are
+    /// never deleted together with an account.
+    /// </summary>
+    private static void ConfigureWalletAndMarket(ModelBuilder builder)
+    {
+        builder.Entity<Wallet>(entity =>
+        {
+            entity.HasKey(wallet => wallet.UserId);
+            entity.HasOne<ApplicationUser>()
+                .WithOne()
+                .HasForeignKey<Wallet>(wallet => wallet.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.ToTable(table => table.HasCheckConstraint("CK_Wallets_BalanceNotNegative", "BalanceCents >= 0"));
+        });
+
+        builder.Entity<WalletTransaction>(entity =>
+        {
+            entity.HasKey(transaction => transaction.Id);
+            entity.Property(transaction => transaction.Type)
+                .HasConversion<string>()
+                .HasMaxLength(32)
+                .IsRequired();
+            entity.Property(transaction => transaction.Description)
+                .HasMaxLength(200)
+                .IsRequired();
+            entity.Property(transaction => transaction.ReferenceType)
+                .HasMaxLength(32);
+            entity.Property(transaction => transaction.IdempotencyKey)
+                .HasMaxLength(191)
+                .IsRequired();
+            entity.HasIndex(transaction => transaction.IdempotencyKey)
+                .IsUnique();
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(transaction => transaction.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(transaction => new { transaction.UserId, transaction.CreatedAtUtc });
+            entity.HasIndex(transaction => new { transaction.ReferenceType, transaction.ReferenceId });
+        });
+
+        builder.Entity<WalletDeposit>(entity =>
+        {
+            entity.HasKey(deposit => deposit.Id);
+            entity.Property(deposit => deposit.Status)
+                .HasConversion<string>()
+                .HasMaxLength(24)
+                .IsRequired();
+            entity.Property(deposit => deposit.Provider).HasMaxLength(16).IsRequired();
+            entity.Property(deposit => deposit.ProviderCorrelationId).HasMaxLength(64).IsRequired();
+            entity.HasIndex(deposit => deposit.ProviderCorrelationId).IsUnique();
+            entity.Property(deposit => deposit.ProviderChargeId).HasMaxLength(128);
+            entity.Property(deposit => deposit.PixBrCode).HasMaxLength(2048);
+            entity.Property(deposit => deposit.PixQrCodeImageUrl).HasMaxLength(1024);
+            entity.Property(deposit => deposit.PaymentLinkUrl).HasMaxLength(1024);
+            entity.Property(deposit => deposit.ProviderTransactionId).HasMaxLength(128);
+            entity.Property(deposit => deposit.ReviewReason).HasMaxLength(500);
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(deposit => deposit.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(deposit => new { deposit.UserId, deposit.CreatedAtUtc });
+        });
+
+        builder.Entity<WalletWithdrawal>(entity =>
+        {
+            entity.HasKey(withdrawal => withdrawal.Id);
+            entity.Property(withdrawal => withdrawal.Status)
+                .HasConversion<string>()
+                .HasMaxLength(24)
+                .IsRequired();
+            entity.Property(withdrawal => withdrawal.PixKey).HasMaxLength(77).IsRequired();
+            entity.Property(withdrawal => withdrawal.PixKeyType).HasMaxLength(8).IsRequired();
+            entity.Property(withdrawal => withdrawal.Provider).HasMaxLength(16).IsRequired();
+            entity.Property(withdrawal => withdrawal.ProviderCorrelationId).HasMaxLength(64).IsRequired();
+            entity.HasIndex(withdrawal => withdrawal.ProviderCorrelationId).IsUnique();
+            entity.Property(withdrawal => withdrawal.ProviderEndToEndId).HasMaxLength(64);
+            entity.Property(withdrawal => withdrawal.FailureReason).HasMaxLength(500);
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(withdrawal => withdrawal.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(withdrawal => new { withdrawal.UserId, withdrawal.CreatedAtUtc });
+            entity.HasIndex(withdrawal => new { withdrawal.Status, withdrawal.CreatedAtUtc });
+        });
+
+        builder.Entity<PaymentWebhookEvent>(entity =>
+        {
+            entity.HasKey(webhookEvent => webhookEvent.Id);
+            entity.Property(webhookEvent => webhookEvent.Provider).HasMaxLength(16).IsRequired();
+            entity.Property(webhookEvent => webhookEvent.EventType).HasMaxLength(64).IsRequired();
+            entity.Property(webhookEvent => webhookEvent.DeduplicationKey).HasMaxLength(191).IsRequired();
+            entity.HasIndex(webhookEvent => webhookEvent.DeduplicationKey).IsUnique();
+            entity.Property(webhookEvent => webhookEvent.Environment).HasMaxLength(16);
+            entity.Property(webhookEvent => webhookEvent.Outcome).HasMaxLength(64).IsRequired();
+            entity.HasIndex(webhookEvent => new { webhookEvent.ReferenceId, webhookEvent.ProcessedAtUtc });
+        });
+
+        builder.Entity<GameItem>(entity =>
+        {
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Slug).HasMaxLength(80).IsRequired();
+            entity.HasIndex(item => item.Slug).IsUnique();
+            entity.Property(item => item.Name).HasMaxLength(120).IsRequired();
+            entity.Property(item => item.Description).HasMaxLength(500);
+            entity.Property(item => item.Rarity).HasMaxLength(24).IsRequired();
+            entity.Property(item => item.ImageUrl).HasMaxLength(2048);
+            entity.Property(item => item.Status)
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .IsRequired();
+            entity.HasOne<Game>()
+                .WithMany()
+                .HasForeignKey(item => item.GameId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(item => new { item.GameId, item.Status });
+            entity.Ignore(item => item.CurrentPriceCents);
+            entity.ToTable(table =>
+            {
+                table.HasCheckConstraint("CK_GameItems_ReferencePricePositive", "ReferencePriceCents > 0");
+                // The store can never sell more copies than the edition size.
+                table.HasCheckConstraint("CK_GameItems_StoreSoldWithinSupply", "MaxSupply IS NULL OR StoreSoldCount <= MaxSupply");
+            });
+        });
+
+        builder.Entity<GameItemPriceHistory>(entity =>
+        {
+            entity.HasKey(history => history.Id);
+            entity.Property(history => history.Reason).HasMaxLength(64).IsRequired();
+            entity.HasOne<GameItem>()
+                .WithMany()
+                .HasForeignKey(history => history.ItemId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(history => new { history.ItemId, history.RecordedAtUtc });
+        });
+
+        builder.Entity<UserInventoryItem>(entity =>
+        {
+            entity.HasKey(copy => copy.Id);
+            entity.Property(copy => copy.Status)
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .IsRequired();
+            entity.Property(copy => copy.AcquisitionType).HasMaxLength(24).IsRequired();
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(copy => copy.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<GameItem>()
+                .WithMany()
+                .HasForeignKey(copy => copy.ItemId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(copy => new { copy.UserId, copy.ItemId });
+        });
+
+        builder.Entity<MarketListing>(entity =>
+        {
+            entity.HasKey(listing => listing.Id);
+            entity.Property(listing => listing.Status)
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .IsRequired();
+            entity.HasOne<UserInventoryItem>()
+                .WithMany()
+                .HasForeignKey(listing => listing.InventoryItemId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<GameItem>()
+                .WithMany()
+                .HasForeignKey(listing => listing.ItemId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(listing => listing.SellerUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(listing => new { listing.ItemId, listing.Status, listing.PriceCents });
+            entity.HasIndex(listing => new { listing.SellerUserId, listing.Status });
+            entity.HasIndex(listing => new { listing.InventoryItemId, listing.Status });
+            entity.ToTable(table => table.HasCheckConstraint("CK_MarketListings_PricePositive", "PriceCents > 0"));
         });
     }
 }

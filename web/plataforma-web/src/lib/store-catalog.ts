@@ -148,15 +148,23 @@ export function formatPrice(price: number): string {
   return currency.format(price);
 }
 
+/**
+ * Price charged after the discount, in cents. Integer half-up rounding, identical to the API's
+ * StorePricing.GetEffectivePriceCents, so the price shown is exactly the amount debited.
+ */
+export function getEffectivePriceCents(priceCents: number, discountPercent = 0): number {
+  if (priceCents <= 0) {
+    return 0;
+  }
+  const percent = Math.min(100, Math.max(0, Math.trunc(discountPercent)));
+  return percent === 0 ? priceCents : Math.floor((priceCents * (100 - percent) + 50) / 100);
+}
+
 export function formatPriceCents(priceCents: number, discountPercent = 0): string {
   if (priceCents <= 0) {
     return "Gratuito";
   }
-  const finalCents =
-    discountPercent > 0
-      ? Math.round(priceCents * (1 - discountPercent / 100))
-      : priceCents;
-  return currency.format(finalCents / 100);
+  return currency.format(getEffectivePriceCents(priceCents, discountPercent) / 100);
 }
 
 export function toStoreGameCard(game: StoreGame): StoreGameCard {

@@ -10,7 +10,10 @@ import type {
   ChatMessageItem,
   PlayerSearchResult,
 } from "@/lib/platform-types";
-import { formatPriceCents } from "@/lib/store-catalog";
+import {
+  formatPriceCents,
+  getEffectivePriceCents,
+} from "@/lib/store-catalog";
 
 type FriendsTab = "friends" | "search" | "requests" | "blocked";
 
@@ -240,13 +243,10 @@ export function PlatformDrawers() {
 
   if (activeDrawer === "none") return null;
 
-  const cartTotalCents = cart.reduce((acc, item) => {
-    const net =
-      item.discountPercent > 0
-        ? Math.round(item.priceCents * (1 - item.discountPercent / 100))
-        : item.priceCents;
-    return acc + net;
-  }, 0);
+  const cartTotalCents = cart.reduce(
+    (acc, item) => acc + getEffectivePriceCents(item.priceCents, item.discountPercent),
+    0,
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/65 backdrop-blur-xs">

@@ -1,0 +1,688 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Plataforma.AuthApi.Configuration;
+using Plataforma.AuthApi.Contracts;
+using Plataforma.Database;
+using Plataforma.Database.Entities;
+
+namespace Plataforma.AuthApi.Services.Wallets;
+
+/// <summary>
+/// Item catalog with values and history, player inventories, store item purchases and the player-to-player market.
+/// </summary>
+public interface IItemMarketService
+{
+    /// <summary>Lists active catalog items with current value, 7-day change and market data.</summary>
+    Task<IReadOnlyList<GameItemResponse>> ListItemsAsync(Guid? viewerUserId, CancellationToken cancellationToken);
+
+    /// <summary>Gets an item with its reference value history.</summary>
+    Task<GameItemHistoryResponse?> GetItemHistoryAsync(Guid? viewerUserId, string slug, int days, CancellationToken cancellationToken);
+
+    /// <summary>Gets the player's inventory with current values.</summary>
+    Task<InventoryResponse> GetInventoryAsync(Guid userId, CancellationToken cancellationToken);
+
+    /// <summary>Buys a new copy from the store at the reference value, paying with the wallet.</summary>
+    Task<ServiceResult<WalletPurchaseResponse>> BuyFromStoreAsync(Guid userId, string slug, CancellationToken cancellationToken);
+
+    /// <summary>Lists active market listings, cheapest first.</summary>
+    Task<IReadOnlyList<MarketListingResponse>> ListListingsAsync(Guid? viewerUserId, string? itemSlug, CancellationToken cancellationToken);
+
+    /// <summary>Lists one inventory copy for sale.</summary>
+    Task<ServiceResult<MarketListingResponse>> CreateListingAsync(Guid userId, Guid inventoryItemId, int priceCents, CancellationToken cancellationToken);
+
+    /// <summary>Withdraws the seller's listing and frees the copy.</summary>
+    Task<ServiceResult<MarketListingResponse>> CancelListingAsync(Guid userId, Guid listingId, CancellationToken cancellationToken);
+
+    /// <summary>Buys a listing with the wallet; the seller receives the price minus the platform fee.</summary>
+    Task<ServiceResult<WalletPurchaseResponse>> BuyListingAsync(Guid buyerUserId, Guid listingId, CancellationToken cancellationToken);
+
+    /// <summary>Changes an item's reference value and records it in the history (administrators).</summary>
+    Task<ServiceResult<GameItemResponse>> UpdateReferencePriceAsync(string slug, int priceCents, Guid adminUserId, CancellationToken cancellationToken);
+}
+
+/// <inheritdoc />
+public sealed class ItemMarketService(
+    PlatformDbContext database,
+    WalletLedger ledger,
+    IOptions<WalletOptions> configuredWallet,
+    TimeProvider timeProvider,
+    ILogger<ItemMarketService> logger) : IItemMarketService
+{
+    private readonly WalletOptions rules = configuredWallet.Value;
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<GameItemResponse>> ListItemsAsync(Guid? viewerUserId, CancellationToken cancellationToken)
+    {
+        var items = await LoadItemsAsync(item => item.Status == GameItemStatus.Active, cancellationToken);
+        return await ToItemResponsesAsync(items, viewerUserId, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<GameItemHistoryResponse?> GetItemHistoryAsync(
+        Guid? viewerUserId,
+        string slug,
+        int days,
+        CancellationToken cancellationToken)
+    {
+        var items = await LoadItemsAsync(item => item.Slug == slug, cancellationToken);
+        if (items.Count == 0)
+        {
+            return null;
+        }
+
+        var item = items[0];
+        var sinceUtc = timeProvider.GetUtcNow().UtcDateTime.AddDays(-Math.Clamp(days, 1, 365));
+        var points = await database.GameItemPriceHistory
+            .AsNoTracking()
+            .Where(point => point.ItemId == item.Item.Id && point.RecordedAtUtc >= sinceUtc)
+            .OrderBy(point => point.RecordedAtUtc)
+            .ToListAsync(cancellationToken);
+
+        // Include the value in force at the start of the window, so the chart starts at the right level.
+        var opening = await database.GameItemPriceHistory
+            .AsNoTracking()
+            .Where(point => point.ItemId == item.Item.Id && point.RecordedAtUtc < sinceUtc)
+            .OrderByDescending(point => point.RecordedAtUtc)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (opening is not null)
+        {
+            points.Insert(0, opening);
+        }
+
+        var response = (await ToItemResponsesAsync(items, viewerUserId, cancellationToken))[0];
+        return new GameItemHistoryResponse(
+            response,
+            points.Select(point => new ItemPricePointResponse(point.PriceCents, point.Reason, AsUtc(point.RecordedAtUtc))).ToArray());
+    }
+
+    /// <inheritdoc />
+    public async Task<InventoryResponse> GetInventoryAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var rows = await (
+            from copy in database.UserInventoryItems.AsNoTracking()
+            join item in database.GameItems.AsNoTracking() on copy.ItemId equals item.Id
+            join game in database.Games.AsNoTracking() on item.GameId equals game.Id
+            where copy.UserId == userId
+            orderby item.Name, copy.AcquiredAtUtc
+            select new { copy, item, GameTitle = game.Name })
+            .ToListAsync(cancellationToken);
+
+        var copyIds = rows.Select(row => row.copy.Id).ToArray();
+        var listings = await database.MarketListings
+            .AsNoTracking()
+            .Where(listing => copyIds.Contains(listing.InventoryItemId) && listing.Status == MarketListingStatus.Active)
+            .ToDictionaryAsync(listing => listing.InventoryItemId, cancellationToken);
+        var changes = await GetChange7dAsync(rows.Select(row => row.item).DistinctBy(item => item.Id).ToArray(), cancellationToken);
+
+        var items = rows.Select(row =>
+        {
+            listings.TryGetValue(row.copy.Id, out var listing);
+            return new InventoryItemResponse(
+                row.copy.Id,
+                row.item.Slug,
+                row.item.Name,
+                row.item.Rarity,
+                row.item.ImageUrl,
+                row.GameTitle,
+                row.item.CurrentPriceCents,
+                changes.GetValueOrDefault(row.item.Id),
+                row.copy.AcquiredPriceCents,
+                row.copy.AcquisitionType,
+                AsUtc(row.copy.AcquiredAtUtc),
+                row.copy.Status,
+                row.item.IsTradable && row.item.Status == GameItemStatus.Active,
+                listing?.Id,
+                listing?.PriceCents);
+        }).ToArray();
+
+        return new InventoryResponse(items.Sum(item => (long)item.CurrentValueCents), items.Length, items);
+    }
+
+    /// <inheritdoc />
+    public async Task<ServiceResult<WalletPurchaseResponse>> BuyFromStoreAsync(Guid userId, string slug, CancellationToken cancellationToken)
+    {
+        var item = await database.GameItems.AsNoTracking().SingleOrDefaultAsync(entry => entry.Slug == slug, cancellationToken);
+        if (item is null || item.Status != GameItemStatus.Active || !item.IsSoldInStore)
+        {
+            return ServiceResult<WalletPurchaseResponse>.Fail(ServiceResultStatus.NotFound, "Este item não está à venda na loja.");
+        }
+
+        if (item.MaxSupply is { } supply && item.StoreSoldCount >= supply)
+        {
+            return ServiceResult<WalletPurchaseResponse>.Fail(ServiceResultStatus.Conflict, "Esgotado na loja. Procure este item no mercado entre jogadores.");
+        }
+
+        var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
+        var copy = new UserInventoryItem
+        {
+            UserId = userId,
+            ItemId = item.Id,
+            Status = InventoryItemStatus.Owned,
+            AcquisitionType = "StorePurchase",
+            AcquiredPriceCents = item.ReferencePriceCents,
+            AcquiredAtUtc = nowUtc
+        };
+
+        await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
+
+        // Claim one unit of the edition first: concurrent buyers can never exceed MaxSupply.
+        var claimed = await database.GameItems
+            .Where(entry => entry.Id == item.Id && (entry.MaxSupply == null || entry.StoreSoldCount < entry.MaxSupply))
+            .ExecuteUpdateAsync(setters => setters.SetProperty(entry => entry.StoreSoldCount, entry => entry.StoreSoldCount + 1), cancellationToken);
+        if (claimed == 0)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            return ServiceResult<WalletPurchaseResponse>.Fail(ServiceResultStatus.Conflict, "Esgotado na loja. Procure este item no mercado entre jogadores.");
+        }
+
+        var posted = await ledger.PostAsync(
+            new LedgerEntry(userId, WalletTransactionType.ItemPurchase, -item.ReferencePriceCents, $"Item da loja: {item.Name}", $"item-purchase:{copy.Id}", "InventoryItem", copy.Id),
+            cancellationToken);
+        if (posted.Status == LedgerPostStatus.InsufficientFunds)
+        {
+            // Rolling back also returns the claimed unit to the store.
+            await transaction.RollbackAsync(CancellationToken.None);
+            return ServiceResult<WalletPurchaseResponse>.Fail(
+                ServiceResultStatus.InsufficientFunds,
+                $"Saldo insuficiente: o item custa {StorePricing.FormatBrl(item.ReferencePriceCents)} e você tem {StorePricing.FormatBrl(posted.BalanceCents)}.");
+        }
+
+        database.UserInventoryItems.Add(copy);
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return ServiceResult<WalletPurchaseResponse>.Created(
+            new WalletPurchaseResponse(await LoadInventoryItemAsync(copy.Id, cancellationToken), posted.BalanceCents));
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<MarketListingResponse>> ListListingsAsync(
+        Guid? viewerUserId,
+        string? itemSlug,
+        CancellationToken cancellationToken)
+    {
+        var query =
+            from listing in database.MarketListings.AsNoTracking()
+            join item in database.GameItems.AsNoTracking() on listing.ItemId equals item.Id
+            join game in database.Games.AsNoTracking() on item.GameId equals game.Id
+            join seller in database.Users.AsNoTracking() on listing.SellerUserId equals seller.Id
+            where listing.Status == MarketListingStatus.Active
+            select new { listing, item, GameTitle = game.Name, seller.PlayerName };
+        if (!string.IsNullOrWhiteSpace(itemSlug))
+        {
+            query = query.Where(row => row.item.Slug == itemSlug);
+        }
+
+        var rows = await query
+            .OrderBy(row => row.listing.PriceCents)
+            .ThenBy(row => row.listing.CreatedAtUtc)
+            .Take(100)
+            .ToListAsync(cancellationToken);
+        return rows.Select(row => ToListingResponse(row.listing, row.item, row.GameTitle, row.PlayerName, viewerUserId)).ToArray();
+    }
+
+    /// <inheritdoc />
+    public async Task<ServiceResult<MarketListingResponse>> CreateListingAsync(
+        Guid userId,
+        Guid inventoryItemId,
+        int priceCents,
+        CancellationToken cancellationToken)
+    {
+        var row = await (
+            from copy in database.UserInventoryItems.AsNoTracking()
+            join item in database.GameItems.AsNoTracking() on copy.ItemId equals item.Id
+            join game in database.Games.AsNoTracking() on item.GameId equals game.Id
+            where copy.Id == inventoryItemId && copy.UserId == userId
+            select new { copy, item, GameTitle = game.Name })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (row is null)
+        {
+            return ServiceResult<MarketListingResponse>.Fail(ServiceResultStatus.NotFound, "Item não encontrado no seu inventário.");
+        }
+
+        if (!row.item.IsTradable || row.item.Status != GameItemStatus.Active)
+        {
+            return ServiceResult<MarketListingResponse>.Fail(ServiceResultStatus.ValidationFailed, "Este item não pode ser negociado.");
+        }
+
+        // Price bounds around the reference value make it harder to move money between accounts through fake sales.
+        var quote = row.item.CurrentPriceCents;
+        var minPrice = (int)Math.Ceiling(quote * rules.ListingMinPercentOfReference / 100.0);
+        var maxPrice = (int)Math.Floor(quote * rules.ListingMaxPercentOfReference / 100.0);
+        if (priceCents < Math.Max(1, minPrice) || priceCents > maxPrice)
+        {
+            return ServiceResult<MarketListingResponse>.Fail(
+                ServiceResultStatus.ValidationFailed,
+                $"O preço deve ficar entre {StorePricing.FormatBrl(minPrice)} e {StorePricing.FormatBrl(maxPrice)} (cotação atual: {StorePricing.FormatBrl(quote)}).");
+        }
+
+        var activeListings = await database.MarketListings.CountAsync(
+            listing => listing.SellerUserId == userId && listing.Status == MarketListingStatus.Active,
+            cancellationToken);
+        if (activeListings >= rules.MaxActiveListingsPerUser)
+        {
+            return ServiceResult<MarketListingResponse>.Fail(
+                ServiceResultStatus.ValidationFailed,
+                $"Você já tem {rules.MaxActiveListingsPerUser} anúncios ativos. Cancele um para anunciar outro.");
+        }
+
+        var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
+        var listing = new MarketListing
+        {
+            InventoryItemId = inventoryItemId,
+            ItemId = row.item.Id,
+            SellerUserId = userId,
+            PriceCents = priceCents,
+            Status = MarketListingStatus.Active,
+            CreatedAtUtc = nowUtc
+        };
+
+        await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
+        var reserved = await database.UserInventoryItems
+            .Where(copy => copy.Id == inventoryItemId && copy.UserId == userId && copy.Status == InventoryItemStatus.Owned)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(copy => copy.Status, InventoryItemStatus.Listed), cancellationToken);
+        if (reserved == 0)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            return ServiceResult<MarketListingResponse>.Fail(ServiceResultStatus.Conflict, "Este item já está anunciado.");
+        }
+
+        database.MarketListings.Add(listing);
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        var sellerName = await database.Users.AsNoTracking().Where(user => user.Id == userId).Select(user => user.PlayerName).SingleOrDefaultAsync(cancellationToken);
+        return ServiceResult<MarketListingResponse>.Created(ToListingResponse(listing, row.item, row.GameTitle, sellerName, userId));
+    }
+
+    /// <inheritdoc />
+    public async Task<ServiceResult<MarketListingResponse>> CancelListingAsync(Guid userId, Guid listingId, CancellationToken cancellationToken)
+    {
+        var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
+        var listing = await database.MarketListings.AsNoTracking()
+            .SingleOrDefaultAsync(entry => entry.Id == listingId && entry.SellerUserId == userId, cancellationToken);
+        if (listing is null)
+        {
+            return ServiceResult<MarketListingResponse>.Fail(ServiceResultStatus.NotFound, "Anúncio não encontrado.");
+        }
+
+        await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
+        var cancelled = await database.MarketListings
+            .Where(entry => entry.Id == listingId && entry.SellerUserId == userId && entry.Status == MarketListingStatus.Active)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(entry => entry.Status, MarketListingStatus.Cancelled)
+                    .SetProperty(entry => entry.CancelledAtUtc, nowUtc),
+                cancellationToken);
+        if (cancelled == 0)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            return ServiceResult<MarketListingResponse>.Fail(ServiceResultStatus.Conflict, "Este anúncio já foi vendido ou cancelado.");
+        }
+
+        await database.UserInventoryItems
+            .Where(copy => copy.Id == listing.InventoryItemId && copy.UserId == userId && copy.Status == InventoryItemStatus.Listed)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(copy => copy.Status, InventoryItemStatus.Owned), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return ServiceResult<MarketListingResponse>.Ok(await LoadListingResponseAsync(listingId, userId, cancellationToken));
+    }
+
+    /// <inheritdoc />
+    public async Task<ServiceResult<WalletPurchaseResponse>> BuyListingAsync(Guid buyerUserId, Guid listingId, CancellationToken cancellationToken)
+    {
+        var row = await (
+            from listing in database.MarketListings.AsNoTracking()
+            join item in database.GameItems.AsNoTracking() on listing.ItemId equals item.Id
+            where listing.Id == listingId
+            select new { listing, item })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (row is null || row.listing.Status != MarketListingStatus.Active)
+        {
+            return ServiceResult<WalletPurchaseResponse>.Fail(ServiceResultStatus.Conflict, "Este anúncio não está mais disponível.");
+        }
+
+        if (row.listing.SellerUserId == buyerUserId)
+        {
+            return ServiceResult<WalletPurchaseResponse>.Fail(ServiceResultStatus.ValidationFailed, "Você não pode comprar o seu próprio anúncio.");
+        }
+
+        if (!row.item.IsTradable || row.item.Status != GameItemStatus.Active)
+        {
+            return ServiceResult<WalletPurchaseResponse>.Fail(ServiceResultStatus.Conflict, "Este item não pode mais ser negociado.");
+        }
+
+        var price = row.listing.PriceCents;
+        var fee = StorePricing.GetMarketFeeCents(price, rules.MarketFeePercent);
+        var sellerNet = price - fee;
+        var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
+
+        await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
+
+        // 1. Claim the listing: only one buyer can move it out of Active.
+        var claimed = await database.MarketListings
+            .Where(entry => entry.Id == listingId && entry.Status == MarketListingStatus.Active)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(entry => entry.Status, MarketListingStatus.Sold)
+                    .SetProperty(entry => entry.BuyerUserId, buyerUserId)
+                    .SetProperty(entry => entry.FeeCents, fee)
+                    .SetProperty(entry => entry.SoldAtUtc, nowUtc),
+                cancellationToken);
+        if (claimed == 0)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            return ServiceResult<WalletPurchaseResponse>.Fail(ServiceResultStatus.Conflict, "Este anúncio acabou de ser vendido ou cancelado.");
+        }
+
+        // 2. Debit the buyer.
+        var paid = await ledger.PostAsync(
+            new LedgerEntry(buyerUserId, WalletTransactionType.MarketPurchase, -price, $"Mercado: {row.item.Name}", $"market-buy:{listingId}", "MarketListing", listingId),
+            cancellationToken);
+        if (paid.Status == LedgerPostStatus.InsufficientFunds)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            database.ChangeTracker.Clear();
+            return ServiceResult<WalletPurchaseResponse>.Fail(
+                ServiceResultStatus.InsufficientFunds,
+                $"Saldo insuficiente: o item custa {StorePricing.FormatBrl(price)} e você tem {StorePricing.FormatBrl(paid.BalanceCents)}.");
+        }
+
+        // 3. Move the copy to the buyer (only if the seller still holds it listed).
+        var moved = await database.UserInventoryItems
+            .Where(copy => copy.Id == row.listing.InventoryItemId
+                && copy.UserId == row.listing.SellerUserId
+                && copy.Status == InventoryItemStatus.Listed)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(copy => copy.UserId, buyerUserId)
+                    .SetProperty(copy => copy.Status, InventoryItemStatus.Owned)
+                    .SetProperty(copy => copy.AcquisitionType, "MarketPurchase")
+                    .SetProperty(copy => copy.AcquiredPriceCents, price)
+                    .SetProperty(copy => copy.AcquiredAtUtc, nowUtc),
+                cancellationToken);
+        if (moved == 0)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            database.ChangeTracker.Clear();
+            logger.LogError("Listing {ListingId} was active but its copy {CopyId} was not listed by the seller.", listingId, row.listing.InventoryItemId);
+            return ServiceResult<WalletPurchaseResponse>.Fail(ServiceResultStatus.Conflict, "Este anúncio não está mais disponível.");
+        }
+
+        // 4. Pay the seller, minus the platform fee.
+        if (sellerNet > 0)
+        {
+            await ledger.PostAsync(
+                new LedgerEntry(row.listing.SellerUserId, WalletTransactionType.MarketSale, sellerNet, $"Venda no mercado: {row.item.Name}", $"market-sale:{listingId}", "MarketListing", listingId, fee),
+                cancellationToken);
+        }
+
+        await UpdateMarketQuoteAsync(row.item, nowUtc, cancellationToken);
+
+        database.UserNotifications.Add(new UserNotification
+        {
+            UserId = row.listing.SellerUserId,
+            Type = NotificationType.Market,
+            Title = "Item vendido",
+            Body = $"{row.item.Name} foi vendido por {StorePricing.FormatBrl(price)}. Você recebeu {StorePricing.FormatBrl(sellerNet)} (taxa de {rules.MarketFeePercent}%).",
+            ActionPath = "/carteira",
+            CreatedAtUtc = nowUtc
+        });
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        logger.LogInformation(
+            "Listing {ListingId} sold to {BuyerId} for {Price} cents (fee {Fee}).",
+            listingId,
+            buyerUserId,
+            price,
+            fee);
+        return ServiceResult<WalletPurchaseResponse>.Ok(
+            new WalletPurchaseResponse(await LoadInventoryItemAsync(row.listing.InventoryItemId, cancellationToken), paid.BalanceCents));
+    }
+
+    /// <inheritdoc />
+    public async Task<ServiceResult<GameItemResponse>> UpdateReferencePriceAsync(
+        string slug,
+        int priceCents,
+        Guid adminUserId,
+        CancellationToken cancellationToken)
+    {
+        if (priceCents <= 0)
+        {
+            return ServiceResult<GameItemResponse>.Fail(ServiceResultStatus.ValidationFailed, "O valor deve ser maior que zero.");
+        }
+
+        var item = await database.GameItems.SingleOrDefaultAsync(entry => entry.Slug == slug, cancellationToken);
+        if (item is null)
+        {
+            return ServiceResult<GameItemResponse>.Fail(ServiceResultStatus.NotFound, "Item não encontrado.");
+        }
+
+        if (item.ReferencePriceCents != priceCents)
+        {
+            var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
+            item.ReferencePriceCents = priceCents;
+            item.UpdatedAtUtc = nowUtc;
+
+            // The history is the quote's history: the launch price only drives it until players start trading.
+            if (item.MarketPriceCents is null)
+            {
+                database.GameItemPriceHistory.Add(new GameItemPriceHistory
+                {
+                    ItemId = item.Id,
+                    PriceCents = priceCents,
+                    Reason = "AdminUpdate",
+                    ChangedByUserId = adminUserId,
+                    RecordedAtUtc = nowUtc
+                });
+            }
+            await database.SaveChangesAsync(cancellationToken);
+            logger.LogInformation("Item {Slug} reference value set to {Price} cents by {AdminId}.", slug, priceCents, adminUserId);
+        }
+
+        var items = await LoadItemsAsync(entry => entry.Id == item.Id, cancellationToken);
+        return ServiceResult<GameItemResponse>.Ok((await ToItemResponsesAsync(items, null, cancellationToken))[0]);
+    }
+
+    private async Task<List<(GameItem Item, string GameSlug, string GameTitle)>> LoadItemsAsync(
+        System.Linq.Expressions.Expression<Func<GameItem, bool>> filter,
+        CancellationToken cancellationToken)
+    {
+        var rows = await (
+            from item in database.GameItems.AsNoTracking().Where(filter)
+            join game in database.Games.AsNoTracking() on item.GameId equals game.Id
+            orderby item.Name
+            select new { item, game.Slug, game.Name })
+            .ToListAsync(cancellationToken);
+        return rows.Select(row => (row.item, row.Slug, row.Name)).ToList();
+    }
+
+    private async Task<IReadOnlyList<GameItemResponse>> ToItemResponsesAsync(
+        IReadOnlyList<(GameItem Item, string GameSlug, string GameTitle)> items,
+        Guid? viewerUserId,
+        CancellationToken cancellationToken)
+    {
+        var itemIds = items.Select(entry => entry.Item.Id).ToArray();
+        var changes = await GetChange7dAsync(items.Select(entry => entry.Item).ToArray(), cancellationToken);
+        var listings = await database.MarketListings
+            .AsNoTracking()
+            .Where(listing => itemIds.Contains(listing.ItemId) && listing.Status == MarketListingStatus.Active)
+            .GroupBy(listing => listing.ItemId)
+            .Select(group => new { ItemId = group.Key, Lowest = group.Min(listing => listing.PriceCents), Count = group.Count() })
+            .ToDictionaryAsync(entry => entry.ItemId, cancellationToken);
+        var owned = viewerUserId is { } viewer
+            ? await database.UserInventoryItems
+                .AsNoTracking()
+                .Where(copy => copy.UserId == viewer && itemIds.Contains(copy.ItemId))
+                .GroupBy(copy => copy.ItemId)
+                .Select(group => new { ItemId = group.Key, Count = group.Count() })
+                .ToDictionaryAsync(entry => entry.ItemId, entry => entry.Count, cancellationToken)
+            : [];
+        var sinceUtc = timeProvider.GetUtcNow().UtcDateTime.AddDays(-rules.MarketQuoteWindowDays);
+        var sales = await database.MarketListings
+            .AsNoTracking()
+            .Where(listing => itemIds.Contains(listing.ItemId) && listing.Status == MarketListingStatus.Sold && listing.SoldAtUtc >= sinceUtc)
+            .Select(listing => new { listing.ItemId, listing.PriceCents, listing.SoldAtUtc })
+            .ToListAsync(cancellationToken);
+
+        return items.Select(entry =>
+        {
+            listings.TryGetValue(entry.Item.Id, out var market);
+            var itemSales = sales.Where(sale => sale.ItemId == entry.Item.Id).OrderByDescending(sale => sale.SoldAtUtc).ToList();
+            int? remaining = entry.Item.MaxSupply is { } supply ? Math.Max(0, supply - entry.Item.StoreSoldCount) : null;
+            return new GameItemResponse(
+                entry.Item.Slug,
+                entry.Item.Name,
+                entry.Item.Description,
+                entry.Item.Rarity,
+                entry.Item.ImageUrl,
+                entry.GameSlug,
+                entry.GameTitle,
+                entry.Item.ReferencePriceCents,
+                entry.Item.CurrentPriceCents,
+                entry.Item.MarketPriceCents is not null,
+                changes.GetValueOrDefault(entry.Item.Id),
+                entry.Item.MaxSupply,
+                remaining,
+                itemSales.FirstOrDefault()?.PriceCents,
+                itemSales.Count,
+                entry.Item.IsSoldInStore && entry.Item.Status == GameItemStatus.Active && remaining is not 0,
+                entry.Item.IsTradable && entry.Item.Status == GameItemStatus.Active,
+                market?.Lowest,
+                market?.Count ?? 0,
+                owned.GetValueOrDefault(entry.Item.Id));
+        }).ToArray();
+    }
+
+    /// <summary>
+    /// Recomputes the market quote after a sale: the median of the latest sales in the window (this sale included).
+    /// The median ignores isolated outliers, so one sale at an absurd price barely moves the quote.
+    /// </summary>
+    private async Task UpdateMarketQuoteAsync(GameItem item, DateTime nowUtc, CancellationToken cancellationToken)
+    {
+        var sinceUtc = nowUtc.AddDays(-rules.MarketQuoteWindowDays);
+        var prices = await database.MarketListings
+            .AsNoTracking()
+            .Where(listing => listing.ItemId == item.Id
+                && listing.Status == MarketListingStatus.Sold
+                && listing.SoldAtUtc >= sinceUtc)
+            .OrderByDescending(listing => listing.SoldAtUtc)
+            .Take(rules.MarketQuoteSampleSize)
+            .Select(listing => listing.PriceCents)
+            .ToListAsync(cancellationToken);
+        if (prices.Count == 0)
+        {
+            return;
+        }
+
+        var quote = Median(prices);
+        var current = await database.GameItems.AsNoTracking()
+            .Where(entry => entry.Id == item.Id)
+            .Select(entry => entry.MarketPriceCents)
+            .SingleAsync(cancellationToken);
+        if (current == quote)
+        {
+            return;
+        }
+
+        await database.GameItems
+            .Where(entry => entry.Id == item.Id)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(entry => entry.MarketPriceCents, quote)
+                    .SetProperty(entry => entry.UpdatedAtUtc, nowUtc),
+                cancellationToken);
+        database.GameItemPriceHistory.Add(new GameItemPriceHistory
+        {
+            ItemId = item.Id,
+            PriceCents = quote,
+            Reason = "MarketSale",
+            RecordedAtUtc = nowUtc
+        });
+    }
+
+    /// <summary>Median in cents; for an even count, the half-up average of the two middle values.</summary>
+    internal static int Median(IReadOnlyList<int> values)
+    {
+        var sorted = values.Order().ToArray();
+        var middle = sorted.Length / 2;
+        return sorted.Length % 2 == 1
+            ? sorted[middle]
+            : (int)(((long)sorted[middle - 1] + sorted[middle] + 1) / 2);
+    }
+
+    /// <summary>
+    /// Percentage change between the value in force 7 days ago (or the first recorded value, for newer items)
+    /// and the current reference value, with one decimal.
+    /// </summary>
+    private async Task<Dictionary<Guid, decimal>> GetChange7dAsync(IReadOnlyList<GameItem> items, CancellationToken cancellationToken)
+    {
+        var itemIds = items.Select(item => item.Id).ToArray();
+        var cutoffUtc = timeProvider.GetUtcNow().UtcDateTime.AddDays(-7);
+        var history = await database.GameItemPriceHistory
+            .AsNoTracking()
+            .Where(point => itemIds.Contains(point.ItemId))
+            .Select(point => new { point.ItemId, point.PriceCents, point.RecordedAtUtc })
+            .ToListAsync(cancellationToken);
+
+        var result = new Dictionary<Guid, decimal>();
+        foreach (var item in items)
+        {
+            var points = history.Where(point => point.ItemId == item.Id).OrderBy(point => point.RecordedAtUtc).ToList();
+            if (points.Count == 0)
+            {
+                continue;
+            }
+
+            var baseline = points.LastOrDefault(point => point.RecordedAtUtc <= cutoffUtc) ?? points[0];
+            if (baseline.PriceCents > 0)
+            {
+                result[item.Id] = Math.Round((item.CurrentPriceCents - baseline.PriceCents) * 100m / baseline.PriceCents, 1);
+            }
+        }
+
+        return result;
+    }
+
+    private async Task<InventoryItemResponse> LoadInventoryItemAsync(Guid copyId, CancellationToken cancellationToken)
+    {
+        var userId = await database.UserInventoryItems.AsNoTracking().Where(copy => copy.Id == copyId).Select(copy => copy.UserId).SingleAsync(cancellationToken);
+        return (await GetInventoryAsync(userId, cancellationToken)).Items.Single(item => item.InventoryItemId == copyId);
+    }
+
+    private async Task<MarketListingResponse> LoadListingResponseAsync(Guid listingId, Guid viewerUserId, CancellationToken cancellationToken)
+    {
+        var row = await (
+            from listing in database.MarketListings.AsNoTracking()
+            join item in database.GameItems.AsNoTracking() on listing.ItemId equals item.Id
+            join game in database.Games.AsNoTracking() on item.GameId equals game.Id
+            join seller in database.Users.AsNoTracking() on listing.SellerUserId equals seller.Id
+            where listing.Id == listingId
+            select new { listing, item, GameTitle = game.Name, seller.PlayerName })
+            .SingleAsync(cancellationToken);
+        return ToListingResponse(row.listing, row.item, row.GameTitle, row.PlayerName, viewerUserId);
+    }
+
+    private MarketListingResponse ToListingResponse(MarketListing listing, GameItem item, string gameTitle, string? sellerName, Guid? viewerUserId)
+    {
+        var fee = listing.FeeCents ?? StorePricing.GetMarketFeeCents(listing.PriceCents, rules.MarketFeePercent);
+        return new MarketListingResponse(
+            listing.Id,
+            item.Slug,
+            item.Name,
+            item.Rarity,
+            item.ImageUrl,
+            gameTitle,
+            listing.PriceCents,
+            item.CurrentPriceCents,
+            fee,
+            listing.PriceCents - fee,
+            string.IsNullOrWhiteSpace(sellerName) ? "Jogador" : sellerName,
+            viewerUserId == listing.SellerUserId,
+            listing.Status,
+            AsUtc(listing.CreatedAtUtc));
+    }
+
+    private static DateTimeOffset AsUtc(DateTime value) => new(DateTime.SpecifyKind(value, DateTimeKind.Utc));
+}

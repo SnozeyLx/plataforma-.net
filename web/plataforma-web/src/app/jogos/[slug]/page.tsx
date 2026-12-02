@@ -8,7 +8,11 @@ import { usePlatform } from "@/components/platform-provider";
 import { tryOpenGameInLauncher } from "@/lib/launcher-protocol";
 import { apiFetch } from "@/lib/platform-api";
 import type { StoreGameDetail } from "@/lib/platform-types";
-import { formatPriceCents, toFallbackGameDetail } from "@/lib/store-catalog";
+import {
+  formatPriceCents,
+  getEffectivePriceCents,
+  toFallbackGameDetail,
+} from "@/lib/store-catalog";
 
 interface RequirementsBlock {
   os?: string;
@@ -158,10 +162,7 @@ function GameDetailClient({ slug }: { slug: string }) {
 
   const isWishlisted = detail.isWishlisted || wishlist.some((w) => w.slug === detail.slug);
   const canLaunchWebGl = detail.isOwned && detail.supportsWebGl;
-  const effectivePriceCents =
-    detail.discountPercent > 0
-      ? Math.round(detail.priceCents * (1 - detail.discountPercent / 100))
-      : detail.priceCents;
+  const effectivePriceCents = getEffectivePriceCents(detail.priceCents, detail.discountPercent);
   const isFreeGame = effectivePriceCents <= 0;
 
   async function handleAcquireFreeGame() {

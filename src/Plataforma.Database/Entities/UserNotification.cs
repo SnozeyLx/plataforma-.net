@@ -10,7 +10,9 @@ public enum NotificationType
     FriendAccepted = 2,
     DirectMessage = 3,
     WishlistDiscount = 4,
-    AchievementUnlocked = 5
+    AchievementUnlocked = 5,
+    Wallet = 6,
+    Market = 7
 }
 
 /// <summary>

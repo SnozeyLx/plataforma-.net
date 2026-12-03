@@ -11,13 +11,23 @@ import {
 } from "@/lib/password-policy";
 import { apiFetch } from "@/lib/platform-api";
 import { AVATAR_CATALOG, getAvatarDefinition } from "@/lib/avatar-catalog";
-import type { SessionInfo } from "@/lib/platform-types";
-import { formatPriceCents } from "@/lib/store-catalog";
+import type { SessionInfo, StoreCheckoutResult, WalletSummary } from "@/lib/platform-types";
+import { formatBrl, notifyWalletChanged } from "@/lib/wallet";
+import {
+  DepositModal,
+  ItemHistoryModal,
+  SellItemModal,
+  WithdrawModal,
+} from "@/components/wallet-modals";
+import {
+  formatPriceCents,
+  getEffectivePriceCents,
+} from "@/lib/store-catalog";
 
 export function PlatformModals() {
   const { modal } = usePlatform();
 
-  const modalKey = `${modal.kind}-${modal.kind === "sell-item" ? modal.item.id : modal.kind === "confirm-remove-friend" ? modal.friend.userId : modal.kind === "confirm-block" ? modal.player.userId : ""}`;
+  const modalKey = `${modal.kind}-${modal.kind === "sell-item" ? modal.item.id : modal.kind === "item-history" ? modal.slug : modal.kind === "confirm-remove-friend" ? modal.friend.userId : modal.kind === "confirm-block" ? modal.player.userId : ""}`;
 
   if (modal.kind === "none") return null;
 
@@ -38,6 +48,7 @@ function PlatformModalBody() {
     refreshWishlist,
     setActiveChatFriendId,
     logout,
+    openModal,
     pushToast,
   } = usePlatform();
 
@@ -59,10 +70,8 @@ function PlatformModalBody() {
   const [deactivatePassword, setDeactivatePassword] = useState("");
 
   // Sell item & Checkout state
-  const [sellPriceBrl, setSellPriceBrl] = useState(
-    modal.kind === "sell-item" ? (modal.item.priceCents / 100).toFixed(2) : "",
-  );
-  const [paymentMethod, setPaymentMethod] = useState<"pix" | "card" | "wallet">("pix");
+  // Checkout: wallet balance, loaded when the checkout opens.
+  const [walletBalanceCents, setWalletBalanceCents] = useState<number | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
@@ -85,6 +94,21 @@ function PlatformModalBody() {
       };
     }
     return undefined;
+  }, [modal.kind]);
+
+  useEffect(() => {
+    if (modal.kind !== "checkout") return undefined;
+    let active = true;
+    void apiFetch<WalletSummary>("/api/platform/wallet")
+      .then((summary) => {
+        if (active) setWalletBalanceCents(summary.balanceCents);
+      })
+      .catch(() => {
+        if (active) setWalletBalanceCents(0);
+      });
+    return () => {
+      active = false;
+    };
   }, [modal.kind]);
 
   useEffect(() => {
@@ -248,13 +272,10 @@ function PlatformModalBody() {
     }
   }
 
-  const cartTotalCents = cart.reduce((acc, item) => {
-    const net =
-      item.discountPercent > 0
-        ? Math.round(item.priceCents * (1 - item.discountPercent / 100))
-        : item.priceCents;
-    return acc + net;
-  }, 0);
+  const cartTotalCents = cart.reduce(
+    (acc, item) => acc + getEffectivePriceCents(item.priceCents, item.discountPercent),
+    0,
+  );
 
   const selectedAvatar = getAvatarDefinition(iconDraft);
 
@@ -673,27 +694,26 @@ function PlatformModalBody() {
           </div>
         )}
 
-        {/* MODAL 8: CHECKOUT (R$ 0,00 DIRETO SEM SALDO OU GATEWAY FASE 2) */}
+        {/* MODAL 8: CHECKOUT (GRATUITO DIRETO; PAGO COM SALDO DA CARTEIRA) */}
         {modal.kind === "checkout" && (() => {
           const isFreeCheckout = cart.length > 0 && cartTotalCents <= 0;
+          const missingCents =
+            walletBalanceCents === null ? 0 : Math.max(0, cartTotalCents - walletBalanceCents);
 
           async function handleConfirmCheckout() {
             if (cart.length === 0) return;
             setSubmitting(true);
             setErrorMsg("");
             try {
-              const result = await apiFetch<{
-                succeeded: boolean;
-                paymentSkipped: boolean;
-                message: string;
-              }>("/api/platform/store/checkout", {
+              const result = await apiFetch<StoreCheckoutResult>("/api/platform/store/checkout", {
                 method: "POST",
                 body: JSON.stringify({
                   gameSlugs: cart.map((item) => item.slug),
-                  paymentMethod: isFreeCheckout ? "free" : paymentMethod,
+                  paymentMethod: isFreeCheckout ? "free" : "wallet",
                 }),
               });
               clearCart();
+              notifyWalletChanged();
               void refreshNotifications();
               void refreshWishlist();
               pushToast({
@@ -718,16 +738,8 @@ function PlatformModalBody() {
             <div className="space-y-4">
               <div className="flex items-start justify-between">
                 <div>
-                  <span
-                    className={`rounded-full border px-2.5 py-0.5 text-[10px] font-extrabold ${
-                      isFreeCheckout
-                        ? "border-emerald-600 bg-emerald-950/60 text-emerald-300"
-                        : "border-amber-600 bg-amber-950/60 text-amber-300"
-                    }`}
-                  >
-                    {isFreeCheckout
-                      ? "PEDIDO GRATUITO · SEM COBRANÇA"
-                      : "FASE 2 · API PAGAMENTOS"}
+                  <span className="rounded-full border border-emerald-600 bg-emerald-950/60 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-300">
+                    {isFreeCheckout ? "PEDIDO GRATUITO · SEM COBRANÇA" : "PAGAMENTO COM SALDO DA CARTEIRA"}
                   </span>
                   <h3 className="mt-1 font-display text-xl font-extrabold">Finalizar Compra</h3>
                 </div>
@@ -746,37 +758,29 @@ function PlatformModalBody() {
                     {formatPriceCents(cartTotalCents)}
                   </b>
                 </div>
+                {!isFreeCheckout && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-300">Saldo da carteira</span>
+                    <b className="font-mono-num text-sm text-white">
+                      {walletBalanceCents === null ? "…" : formatBrl(walletBalanceCents)}
+                    </b>
+                  </div>
+                )}
               </div>
 
-              {!isFreeCheckout && (
-                <>
-                  <div className="grid grid-cols-3 gap-2 text-xs font-bold">
-                    {(
-                      [
-                        { id: "pix", label: "Pix Instantâneo" },
-                        { id: "card", label: "Cartão" },
-                        { id: "wallet", label: "Saldo Carteira" },
-                      ] as const
-                    ).map((method) => (
-                      <button
-                        key={method.id}
-                        type="button"
-                        onClick={() => setPaymentMethod(method.id)}
-                        className={`rounded-xl border py-2.5 ${
-                          paymentMethod === method.id
-                            ? "border-sky-400 bg-sky-400/15 text-sky-300"
-                            : "border-slate-700 bg-[#162033] text-slate-300"
-                        }`}
-                      >
-                        {method.label}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    Itens pagos aguardam o gateway da Fase 2 ({paymentMethod.toUpperCase()}). Jogos
-                    gratuitos (R$ 0,00) são liberados imediatamente sem exigir saldo.
-                  </p>
-                </>
+              {!isFreeCheckout && missingCents > 0 && (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-700/50 bg-amber-950/30 p-3 text-[11px] text-amber-200">
+                  <span>
+                    Saldo insuficiente: faltam <b>{formatBrl(missingCents)}</b>.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openModal({ kind: "wallet-deposit" })}
+                    className="shrink-0 rounded-lg bg-sky-400 px-3 py-1.5 text-[11px] font-extrabold text-slate-950"
+                  >
+                    Adicionar saldo via Pix
+                  </button>
+                </div>
               )}
 
               {isFreeCheckout && (
@@ -802,7 +806,11 @@ function PlatformModalBody() {
                 </button>
                 <button
                   type="button"
-                  disabled={submitting || cart.length === 0}
+                  disabled={
+                    submitting ||
+                    cart.length === 0 ||
+                    (!isFreeCheckout && (walletBalanceCents === null || missingCents > 0))
+                  }
                   onClick={() => void handleConfirmCheckout()}
                   className="rounded-xl bg-orange-500 px-5 py-2 text-xs font-extrabold text-slate-950 hover:bg-orange-400 disabled:opacity-50"
                 >
@@ -810,82 +818,20 @@ function PlatformModalBody() {
                     ? "Processando…"
                     : isFreeCheckout
                       ? "Finalizar Compra Gratuita ✓"
-                      : "Confirmar Pagamento"}
+                      : `Pagar ${formatPriceCents(cartTotalCents)} com saldo`}
                 </button>
               </div>
             </div>
           );
         })()}
 
-        {/* MODAL 9: VENDER / ANUNCIAR ITEM NO MERCADO (FASE 2 · SEM "INVESTIR") */}
-        {modal.kind === "sell-item" && (
-          <div className="space-y-4">
-            <div className="flex items-start justify-between">
-              <div>
-                <span className="rounded-full border border-amber-600 bg-amber-950/60 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-300">
-                  FASE 2 · MERCADO DE ITENS
-                </span>
-                <h3 className="mt-1 font-display text-xl font-extrabold">
-                  Anunciar {modal.item.name}
-                </h3>
-              </div>
-              <button type="button" onClick={closeModal} className="text-slate-400 hover:text-white">
-                ✕
-              </button>
-            </div>
-            <p className="text-xs text-slate-400">Jogo: {modal.item.gameTitle}</p>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-300">
-                Preço de venda desejado (R$)
-              </label>
-              <input
-                type="number"
-                step="0.10"
-                min="1"
-                value={sellPriceBrl}
-                onChange={(e) => setSellPriceBrl(e.target.value)}
-                className="w-full rounded-xl border border-slate-700 bg-[#162033] px-3.5 py-2.5 font-mono-num text-sm text-white outline-none focus:border-sky-400"
-              />
-            </div>
-            <div className="rounded-xl border border-slate-800 bg-[#162033] p-3 text-xs">
-              <div className="flex justify-between text-slate-300">
-                <span>Taxa estimada da plataforma (5%)</span>
-                <span>
-                  {formatPriceCents(Math.round((Number(sellPriceBrl || 0) * 100) * 0.05))}
-                </span>
-              </div>
-              <div className="mt-1.5 flex justify-between font-bold text-emerald-400">
-                <span>Valor líquido na sua Carteira</span>
-                <span>
-                  {formatPriceCents(Math.round((Number(sellPriceBrl || 0) * 100) * 0.95))}
-                </span>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={closeModal}
-                className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-300"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  pushToast({
-                    title: "Anúncio de Mercado (Fase 2)",
-                    body: `Fluxo de venda para ${modal.item.name} preparado para integração do Mercado.`,
-                    tone: "info",
-                  });
-                  closeModal();
-                }}
-                className="rounded-xl bg-sky-400 px-5 py-2 text-xs font-extrabold text-slate-950"
-              >
-                Publicar Anúncio
-              </button>
-            </div>
-          </div>
-        )}
+        {/* MODAL 9: VENDER / ANUNCIAR ITEM NO MERCADO */}
+        {modal.kind === "sell-item" && <SellItemModal item={modal.item} />}
+
+        {/* CARTEIRA: RECARGA, SAQUE E HISTÓRICO DE VALOR */}
+        {modal.kind === "wallet-deposit" && <DepositModal />}
+        {modal.kind === "wallet-withdraw" && <WithdrawModal />}
+        {modal.kind === "item-history" && <ItemHistoryModal slug={modal.slug} name={modal.name} />}
 
         {/* MODAL 10: PATCH NOTES */}
         {modal.kind === "patch-notes" && (

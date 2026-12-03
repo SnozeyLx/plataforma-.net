@@ -252,6 +252,214 @@ export interface CartItem {
   subtitle: string;
 }
 
+// ---------- Wallet & item market (API: /wallet, /items, /inventory, /market) ----------
+
+export interface WalletLimits {
+  pixAvailable: boolean;
+  minDepositCents: number;
+  maxDepositCents: number;
+  withdrawalsEnabled: boolean;
+  withdrawalsRequireApproval: boolean;
+  /**
+   * "Manual": Pix paid by hand in the Woovi panel and marked as paid here;
+   * "WooviPanel": payment created at Woovi and approved in the Woovi panel;
+   * "Woovi": sent at once through the Woovi payments API.
+   */
+  payoutMode: "Manual" | "WooviPanel" | "Woovi";
+  minWithdrawalCents: number;
+  maxWithdrawalCents: number;
+  dailyWithdrawalLimitCents: number;
+  marketFeePercent: number;
+  listingMinPercentOfReference: number;
+  listingMaxPercentOfReference: number;
+}
+
+export interface WalletSummary {
+  balanceCents: number;
+  inventoryValueCents: number;
+  inventoryItemCount: number;
+  pendingWithdrawalCents: number;
+  limits: WalletLimits;
+}
+
+export type WalletTransactionType =
+  | "Deposit"
+  | "Withdrawal"
+  | "WithdrawalReversal"
+  | "GamePurchase"
+  | "ItemPurchase"
+  | "MarketPurchase"
+  | "MarketSale"
+  | "DepositRefund"
+  | "Adjustment";
+
+export interface WalletTransaction {
+  transactionId: string;
+  type: WalletTransactionType;
+  amountCents: number;
+  balanceAfterCents: number;
+  feeCents: number;
+  description: string;
+  createdAtUtc: string;
+}
+
+/** Pix data, only present while the charge awaits payment. */
+export interface PixCharge {
+  brCode: string;
+  qrCodeImageUrl: string | null;
+  paymentLinkUrl: string | null;
+}
+
+export type WalletDepositStatus =
+  | "Pending"
+  | "Completed"
+  | "Expired"
+  | "Failed"
+  | "Refunded"
+  | "RequiresReview";
+
+export interface WalletDeposit {
+  depositId: string;
+  status: WalletDepositStatus;
+  amountCents: number;
+  createdAtUtc: string;
+  expiresAtUtc: string | null;
+  completedAtUtc: string | null;
+  pix: PixCharge | null;
+}
+
+export type WalletWithdrawalStatus =
+  | "PendingApproval"
+  | "Processing"
+  | "Completed"
+  | "Failed"
+  | "Rejected"
+  | "RequiresReview";
+
+export type PixKeyType = "CPF" | "CNPJ" | "EMAIL" | "PHONE" | "RANDOM";
+
+export interface WalletWithdrawal {
+  withdrawalId: string;
+  status: WalletWithdrawalStatus;
+  amountCents: number;
+  pixKeyMasked: string;
+  pixKeyType: PixKeyType;
+  failureReason: string | null;
+  createdAtUtc: string;
+  completedAtUtc: string | null;
+}
+
+/** Withdrawal as shown to administrators (full Pix key and fraud-review context). */
+export interface AdminWithdrawal {
+  withdrawalId: string;
+  userId: string;
+  playerName: string | null;
+  email: string | null;
+  status: WalletWithdrawalStatus;
+  amountCents: number;
+  pixKey: string;
+  pixKeyType: PixKeyType;
+  currentBalanceCents: number;
+  depositedLast30DaysCents: number;
+  marketSalesLast30DaysCents: number;
+  failureReason: string | null;
+  createdAtUtc: string;
+}
+
+export interface GameItem {
+  slug: string;
+  name: string;
+  description: string | null;
+  rarity: string;
+  imageUrl: string | null;
+  gameSlug: string;
+  gameTitle: string;
+  /** Launch price charged by the store. */
+  referencePriceCents: number;
+  /** Quote: median of recent player sales, or the launch price before any sale. */
+  currentPriceCents: number;
+  hasMarketQuote: boolean;
+  change7dPercent: number;
+  /** Store edition size (null = unlimited). */
+  maxSupply: number | null;
+  remainingInStore: number | null;
+  lastSalePriceCents: number | null;
+  salesInWindow: number;
+  /** Whether the store sells it right now (not sold out). */
+  isSoldInStore: boolean;
+  isTradable: boolean;
+  lowestListingCents: number | null;
+  activeListingCount: number;
+  ownedCount: number;
+}
+
+export interface ItemPricePoint {
+  priceCents: number;
+  reason: string;
+  recordedAtUtc: string;
+}
+
+export interface GameItemHistory {
+  item: GameItem;
+  history: ItemPricePoint[];
+}
+
+export interface InventoryItem {
+  inventoryItemId: string;
+  itemSlug: string;
+  itemName: string;
+  rarity: string;
+  imageUrl: string | null;
+  gameTitle: string;
+  currentValueCents: number;
+  change7dPercent: number;
+  acquiredPriceCents: number;
+  acquisitionType: string;
+  acquiredAtUtc: string;
+  status: "Owned" | "Listed";
+  isTradable: boolean;
+  activeListingId: string | null;
+  listingPriceCents: number | null;
+}
+
+export interface Inventory {
+  totalValueCents: number;
+  itemCount: number;
+  items: InventoryItem[];
+}
+
+export interface MarketListing {
+  listingId: string;
+  itemSlug: string;
+  itemName: string;
+  rarity: string;
+  imageUrl: string | null;
+  gameTitle: string;
+  priceCents: number;
+  /** Item quote when the listing was loaded. */
+  currentPriceCents: number;
+  feeCents: number;
+  sellerNetCents: number;
+  sellerName: string;
+  isOwnListing: boolean;
+  status: "Active" | "Sold" | "Cancelled";
+  createdAtUtc: string;
+}
+
+/** Response of POST /store/checkout (free games, or paid games debited from the wallet). */
+export interface StoreCheckoutResult {
+  succeeded: boolean;
+  paymentSkipped: boolean;
+  totalCents: number;
+  acquiredSlugs: string[];
+  message: string;
+}
+
+export interface WalletPurchaseResult {
+  item: InventoryItem;
+  balanceCents: number;
+}
+
 export interface MarketItemPreview {
   id: string;
   name: string;

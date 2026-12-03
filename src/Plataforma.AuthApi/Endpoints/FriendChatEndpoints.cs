@@ -22,23 +22,20 @@ public static class FriendChatEndpoints
 
         group.MapGet("/conversations", GetConversationsAsync)
             .WithName("GetFriendChatConversations")
-            .WithSummary("List friend conversations with unread counts and latest message")
-            .Produces<IReadOnlyList<ChatConversationSummaryResponse>>();
+            .WithSummary("List friend conversations with unread counts and latest message");
 
         group.MapGet(
                 "/conversations/{friendUserId:guid}/messages",
                 GetMessagesAsync)
             .WithName("GetFriendChatHistory")
             .WithSummary("Get a page of messages with a friend")
-            .WithDescription("Only confirmed friends can read direct conversation history.")
-            .Produces<ChatHistoryResponse>();
+            .WithDescription("Only confirmed friends can read direct conversation history.");
 
         group.MapPost(
                 "/conversations/{friendUserId:guid}/read",
                 MarkConversationReadAsync)
             .WithName("MarkFriendChatRead")
-            .WithSummary("Mark incoming messages from a friend as read")
-            .Produces<MarkConversationReadResponse>();
+            .WithSummary("Mark incoming messages from a friend as read");
 
         return group;
     }

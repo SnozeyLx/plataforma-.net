@@ -206,11 +206,98 @@ Para criar as tabelas em um banco local que já tenha as migrations de autentica
 dotnet ef database update --project .\src\Plataforma.Database\Plataforma.Database.csproj --startup-project .\src\Plataforma.AuthApi\Plataforma.AuthApi.csproj --context Plataforma.Database.PlatformDbContext
 ```
 
-## Economia e pagamentos (planejamento)
+## Documentação da API
 
-A economia não faz parte desta entrega. O modelo futuro distingue a moeda da plataforma — a única que poderá participar de conversão com dinheiro real — das moedas internas que cada jogo poderá criar. Moedas de jogo não terão conversão automática para saldo da plataforma.
+A Auth API publica uma referência interativa (Scalar) gerada do OpenAPI:
 
-O serviço de pagamentos existente continua responsável pelo checkout e pelo provedor externo. A plataforma deverá registrar a concessão confirmada em um ledger imutável, com uma referência idempotente para impedir créditos duplicados; ações internas de jogo não devem gerar chamadas ao provedor. Antes de implementar essa integração, é necessário revisar o contrato/API do serviço existente e decidir as regras de conversão, estorno e eventual saque.
+- interface: `/api/docs` (local: `http://localhost:${AUTH_API_PORT}/api/docs`; produção: no subdomínio da Auth API);
+- documento OpenAPI: `/api/openapi/v1.json`, útil para gerar clientes ou importar no Postman/Insomnia.
+
+Fica ligada automaticamente em `Development`. No Docker e em produção, use `API_DOCS_ENABLED=true` no `.env`/`.env.production` e recrie a `auth-api`. Para testar rotas protegidas, faça `POST /api/auth/login` e cole o `accessToken` em *Authorize*. Valores monetários estão sempre em centavos; erros seguem `application/problem+json`, com a mensagem em `detail`.
+
+## Carteira, itens e pagamentos Pix (Woovi)
+
+Cada jogador tem uma **carteira em reais**:
+
+- O saldo entra por recarga via Pix ([Woovi](https://developers.woovi.com)) e é usado para comprar jogos e itens.
+- Itens podem ser vendidos para outros jogadores, com taxa de 15% para a plataforma.
+- O saldo pode ser sacado via Pix.
+
+O portal mostra tudo em `/carteira`: saldo, valor do inventário, mercado, extrato e saques.
+
+**Modelo de dados:**
+
+| Tabela | Conteúdo |
+|---|---|
+| `Wallets` | Saldo por jogador. Uma restrição `CHECK` no banco impede saldo negativo. |
+| `WalletTransactions` | Extrato imutável: valor com sinal, saldo resultante, taxa e chave de idempotência única. |
+| `WalletDeposits` / `WalletWithdrawals` | Recargas e saques via Pix e seus estados. |
+| `GameItems` / `GameItemPriceHistory` | Catálogo de itens com preço de lançamento (loja), tiragem (`MaxSupply`), unidades já vendidas pela loja e **cotação** (`MarketPriceCents`). Cada mudança de cotação grava um ponto no histórico, que alimenta o gráfico e a variação de 7 dias. |
+| `UserInventoryItems` | Cada unidade de item de um jogador (uma linha por cópia, para poder mudar de dono). |
+| `MarketListings` | Anúncios entre jogadores. |
+| `PaymentWebhookEvents` | Eventos da Woovi já processados, para que reenvios não sejam aplicados duas vezes. |
+
+**Oferta e demanda:**
+
+- **Oferta:** a loja vende cada item pelo preço de lançamento até a tiragem esgotar. O estoque é reservado com um `UPDATE` condicional na mesma transação do débito, então nunca passa do limite. Depois de esgotado, o item só existe no mercado entre jogadores.
+- **Cotação:** é a **mediana das últimas 10 vendas entre jogadores nos últimos 7 dias** (`WALLET_MARKET_QUOTE_*`). A mediana ignora vendas isoladas a preços absurdos. Antes da primeira venda, a cotação é o preço de lançamento.
+- **Uso da cotação:** avalia o inventário e define a faixa de preço permitida nos anúncios.
+- **Preço de lançamento:** depois que o mercado começa, alterar esse preço muda só a loja, não a cotação.
+
+**Regras de consistência:**
+
+- Todo movimento de saldo passa pelo `WalletLedger`, dentro de uma transação, junto com o que ele paga (jogo liberado, item transferido). Se uma parte falha, nada é gravado.
+- Débitos usam um `UPDATE` condicional (`saldo >= valor`). Duas compras simultâneas não conseguem gastar o mesmo saldo.
+- A venda no mercado debita o comprador, credita o vendedor com o valor menos a taxa e transfere o item em uma única transação. Só um comprador consegue tirar o anúncio do estado `Active`.
+- O saldo só entra com o webhook `OPENPIX:CHARGE_COMPLETED` **assinado** (RSA-SHA256 sobre o corpo bruto, chaves publicadas pela Woovi) e com o valor igual ao da recarga. O navegador nunca confirma pagamento.
+- Os preços com desconto usam a mesma conta inteira no portal e na API, então o valor exibido é exatamente o debitado.
+
+**Antifraude (depósito + mercado + saque é um caminho clássico de lavagem):**
+
+- O preço de um anúncio fica entre 50% e 300% do valor de referência (configurável).
+- Há limites por saque e por dia.
+- **Os saques exigem aprovação de um administrador** (`WALLET_WITHDRAWALS_REQUIRE_APPROVAL=true`). O valor fica reservado ao pedir. A tela de revisão mostra quanto o jogador depositou e vendeu nos últimos 30 dias.
+- Se a Woovi recusar o pagamento, o valor volta para a carteira. Se ela não responder (timeout), o saque fica em `RequiresReview` **sem devolver**, porque o Pix pode ter saído. Confira no painel da Woovi antes de agir.
+
+### Configurar
+
+1. Crie o AppID no sandbox ([app.woovi-sandbox.com](https://app.woovi-sandbox.com), **Administrador > API/Plugins**) e coloque em `WOOVI_APP_ID` no `.env`. Mantenha `WOOVI_BASE_URL=https://api.woovi-sandbox.com` e `WOOVI_EXPECTED_ENVIRONMENT=TESTING`.
+2. Cadastre o webhook na Woovi: `https://<dominio-da-auth-api>/api/payments/woovi/webhook`. Selecione os eventos:
+   - `OPENPIX:CHARGE_COMPLETED`
+   - `OPENPIX:CHARGE_EXPIRED`
+   - `PIX_TRANSACTION_REFUND_SENT_CONFIRMED`
+   - `OPENPIX:MOVEMENT_CONFIRMED`
+   - `OPENPIX:MOVEMENT_FAILED`
+   - `OPENPIX:MOVEMENT_REMOVED`
+
+   Em desenvolvimento local, use um túnel HTTPS (por exemplo, `cloudflared tunnel --url http://localhost:5000`).
+3. **Saques:** a função de pagamentos (Pix de saída) precisa ser liberada pelo suporte da Woovi na sua conta, e a conta precisa ter saldo. A documentação não informa se ela funciona no sandbox.
+4. **Administrador:** dê o papel `Admin` a uma conta para aprovar saques e alterar valores de itens. O papel é verificado no banco a cada chamada, então removê-lo vale na hora.
+
+   ```sql
+   INSERT INTO AspNetRoles (Id, Name, NormalizedName, ConcurrencyStamp)
+   SELECT UUID(), 'Admin', 'ADMIN', UUID() FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM AspNetRoles WHERE NormalizedName = 'ADMIN');
+   INSERT INTO AspNetUserRoles (UserId, RoleId)
+   SELECT u.Id, r.Id FROM AspNetUsers u, AspNetRoles r WHERE u.NormalizedEmail = 'ADMIN@SEUDOMINIO.COM' AND r.NormalizedName = 'ADMIN';
+   ```
+
+**Pagamento dos saques (`WALLET_PAYOUT_MODE`):**
+
+- `Manual` (padrão): o administrador faz o Pix no painel da Woovi e marca o saque como pago em `http://localhost:3000/admin/saques`. O código E2E do Pix é opcional. O saldo já foi reservado no pedido.
+- `Woovi`: a aprovação envia o Pix pela API de pagamentos da Woovi, que precisa ser liberada pelo suporte da Woovi.
+
+**Relay de webhook em desenvolvimento:** a Woovi não alcança `localhost`. Cadastre o webhook no [webhook.site](https://webhook.site), coloque a URL em `WOOVI_WEBHOOK_RELAY_URL` no `.env` e rode `python3 tools/woovi-webhook-relay.py`. O relay repassa cada requisição para a API local com a assinatura original, e a API continua validando. Use só no sandbox, porque o webhook.site é público e o payload traz nome e CPF de quem pagou.
+
+**Rotas de administração** (a tela `/admin/saques` usa as de saque):
+
+- `GET /api/admin/wallet/withdrawals?status=PendingApproval`
+- `POST /api/admin/wallet/withdrawals/{id}/approve`
+- `POST /api/admin/wallet/withdrawals/{id}/reject` com `{ "reason": "..." }`
+- `PUT /api/admin/items/{slug}/price` com `{ "priceCents": 2500 }`
+
+**Para produção:** troque juntos o AppID de produção, `WOOVI_BASE_URL=https://api.woovi.com` e `WOOVI_EXPECTED_ENVIRONMENT=PRODUCTION`. Acompanhe com regularidade as recargas e os saques em `RequiresReview`. Antes de abrir o saque ao público, valide com o jurídico as obrigações de guardar e transferir dinheiro de usuários.
+
+**Testes:** `dotnet test tests/Plataforma.AuthApi.Tests` roda em SQLite. Para rodar contra o MySQL real (cria e apaga bancos temporários `ptest_*`), defina `PLATFORM_TEST_MYSQL="Server=127.0.0.1;Port=3306;User ID=root;Password=..."`.
 
 ## Rotas de autenticação
 
@@ -242,7 +329,7 @@ Abra `http://localhost:3000` para criar uma conta, entrar e consultar o perfil. 
 
 ## Loja demonstrativa
 
-`http://localhost:3000/loja` apresenta um catálogo visual com jogos e itens fictícios, busca, filtros por gênero e uma sacola temporária no navegador. Não há checkout real, cobrança, persistência de pedidos ou concessão de jogos/itens às contas; os dados e preços servem somente para testar a interface.
+`http://localhost:3000/loja` apresenta o catálogo com busca, filtros por gênero e uma sacola no navegador. Jogos gratuitos são liberados direto no checkout; jogos pagos são debitados do saldo da carteira (veja [Carteira, itens e pagamentos Pix](#carteira-itens-e-pagamentos-pix-woovi)).
 
 A logo temporária está em `web/plataforma-web/public/logo_teste.svg`; ela é usada nos cabeçalhos e como favicon. Substitua esse arquivo pela logo oficial quando estiver disponível.
 

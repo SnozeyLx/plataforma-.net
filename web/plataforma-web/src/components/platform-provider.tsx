@@ -43,8 +43,12 @@ export type ModalState =
   | { kind: "checkout"; gameSlug?: string }
   | {
       kind: "sell-item";
+      /** id: inventory copy id; priceCents: the item's current reference value. */
       item: { id: string; name: string; gameTitle: string; priceCents: number };
     }
+  | { kind: "wallet-deposit" }
+  | { kind: "wallet-withdraw" }
+  | { kind: "item-history"; slug: string; name: string }
   | { kind: "confirm-remove-friend"; friend: { userId: string; playerName: string } }
   | { kind: "confirm-block"; player: { userId: string; playerName: string } }
   | {

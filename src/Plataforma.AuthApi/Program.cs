@@ -14,6 +14,8 @@ using Plataforma.AuthApi.Configuration;
 using Plataforma.AuthApi.Endpoints;
 using Plataforma.AuthApi.Hubs;
 using Plataforma.AuthApi.Services;
+using Plataforma.AuthApi.Services.Payments;
+using Plataforma.AuthApi.Services.Wallets;
 using Plataforma.Core.Configuration;
 using Plataforma.Database;
 using Plataforma.Database.Identity;
@@ -29,7 +31,7 @@ if (string.IsNullOrWhiteSpace(connectionString))
 }
 
 builder.Services.AddProblemDetails();
-builder.Services.AddOpenApi();
+builder.Services.AddPlatformApiDocs();
 builder.Services.AddSignalR();
 
 var allowedCorsOrigins = CorsOriginHelper.ParseAllowedOrigins(builder.Configuration["Cors:AllowedOrigins"]);
@@ -130,6 +132,14 @@ builder.Services.Configure<PasswordResetOptions>(
     builder.Configuration.GetSection(PasswordResetOptions.SectionName));
 builder.Services.Configure<GameDeliveryOptions>(
     builder.Configuration.GetSection(GameDeliveryOptions.SectionName));
+builder.Services.AddSingleton<IValidateOptions<WooviOptions>, WooviOptionsValidator>();
+builder.Services.AddOptions<WooviOptions>()
+    .BindConfiguration(WooviOptions.SectionName)
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<WalletOptions>, WalletOptionsValidator>();
+builder.Services.AddOptions<WalletOptions>()
+    .BindConfiguration(WalletOptions.SectionName)
+    .ValidateOnStart();
 builder.Services.Configure<PlatformAdminOptions>(
     builder.Configuration.GetSection(PlatformAdminOptions.SectionName));
 builder.Services.AddOptions<JwtOptions>()
@@ -168,6 +178,16 @@ builder.Services.AddScoped<IFriendChatService, FriendChatService>();
 builder.Services.AddScoped<IGameDeliveryService, GameDeliveryService>();
 builder.Services.AddScoped<IStoreCatalogService, StoreCatalogService>();
 builder.Services.AddScoped<IPasswordResetEmailSender, SmtpPasswordResetEmailSender>();
+builder.Services.AddScoped<WalletLedger>();
+builder.Services.AddScoped<IWalletService, WalletService>();
+builder.Services.AddScoped<IItemMarketService, ItemMarketService>();
+builder.Services.AddHostedService<WithdrawalDispatchService>();
+builder.Services.AddHttpClient<IWooviClient, WooviClient>((services, client) =>
+    client.Timeout = TimeSpan.FromSeconds(services.GetRequiredService<IOptions<WooviOptions>>().Value.RequestTimeoutSeconds));
+builder.Services.AddHttpClient(WooviWebhookKeyProvider.HttpClientName, client =>
+    client.Timeout = TimeSpan.FromSeconds(10));
+builder.Services.AddSingleton<IWooviWebhookKeyProvider, WooviWebhookKeyProvider>();
+builder.Services.AddSingleton<IWooviWebhookSignatureVerifier, WooviWebhookSignatureVerifier>();
 
 var app = builder.Build();
 
@@ -185,10 +205,7 @@ app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 
-if (app.Environment.IsDevelopment())
-{
-    app.MapOpenApi();
-}
+app.MapPlatformApiDocs();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapAuthEndpoints();
@@ -198,6 +215,8 @@ app.MapFriendEndpoints();
 app.MapFriendChatEndpoints();
 app.MapGameDeliveryEndpoints();
 app.MapStoreAndSocialFeatureEndpoints();
+app.MapWalletEndpoints();
+app.MapMarketEndpoints();
 app.MapHub<FriendChatHub>("/api/chat/hub").RequireAuthorization();
 
 app.Run();

@@ -6,6 +6,7 @@ using Microsoft.Extensions.Options;
 using Plataforma.AuthApi.Configuration;
 using Plataforma.AuthApi.Contracts;
 using Plataforma.AuthApi.Services;
+using Plataforma.AuthApi.Services.Wallets;
 using Plataforma.Database.Identity;
 
 namespace Plataforma.AuthApi.Endpoints;
@@ -24,15 +25,12 @@ public static class StoreAndSocialFeatureEndpoints
         storeGroup.MapGet("/games", GetGamesAsync)
             .WithName("GetStoreGames")
             .WithSummary("Search and filter published games in the store catalog")
-            .AllowAnonymous()
-            .Produces<IReadOnlyList<StoreGameCardResponse>>();
+            .AllowAnonymous();
 
         storeGroup.MapGet("/games/{slug}", GetGameDetailAsync)
             .WithName("GetStoreGameDetail")
             .WithSummary("Get full store game page data, WebGL lock/unlock status, studio link, and requirements")
-            .AllowAnonymous()
-            .Produces<StoreGameDetailResponse>()
-            .Produces(StatusCodes.Status404NotFound);
+            .AllowAnonymous();
 
         storeGroup.MapPost("/games/{slug}/acquire", AcquireFreeGameAsync)
             .WithName("AcquireFreeStoreGame")
@@ -69,23 +67,17 @@ public static class StoreAndSocialFeatureEndpoints
         studiosGroup.MapGet("/{slug}", GetStudioAsync)
             .WithName("GetStudioDetail")
             .WithSummary("Get a producer/studio page with its published games and follower count")
-            .AllowAnonymous()
-            .Produces<StudioDetailResponse>()
-            .Produces(StatusCodes.Status404NotFound);
+            .AllowAnonymous();
 
         studiosGroup.MapPost("/{slug}/follow", FollowStudioAsync)
             .WithName("FollowStudio")
             .WithSummary("Follow a producer/studio")
-            .RequireAuthorization()
-            .Produces(StatusCodes.Status204NoContent)
-            .Produces(StatusCodes.Status404NotFound);
+            .RequireAuthorization();
 
         studiosGroup.MapDelete("/{slug}/follow", UnfollowStudioAsync)
             .WithName("UnfollowStudio")
             .WithSummary("Unfollow a producer/studio")
-            .RequireAuthorization()
-            .Produces(StatusCodes.Status204NoContent)
-            .Produces(StatusCodes.Status404NotFound);
+            .RequireAuthorization();
 
         var wishlistGroup = endpoints.MapGroup("/api/wishlist")
             .WithTags("Wishlist")
@@ -94,35 +86,27 @@ public static class StoreAndSocialFeatureEndpoints
 
         wishlistGroup.MapGet("", GetWishlistAsync)
             .WithName("GetWishlist")
-            .WithSummary("List games on the current player's wishlist")
-            .Produces<IReadOnlyList<WishlistItemResponse>>();
+            .WithSummary("List games on the current player's wishlist");
 
         wishlistGroup.MapPost("/{slug}", AddWishlistAsync)
             .WithName("AddWishlistItem")
-            .WithSummary("Add a game to the current player's wishlist")
-            .Produces(StatusCodes.Status204NoContent)
-            .Produces(StatusCodes.Status404NotFound);
+            .WithSummary("Add a game to the current player's wishlist");
 
         wishlistGroup.MapPut("/{slug}", UpdateWishlistAsync)
             .WithName("UpdateWishlistItem")
             .WithSummary("Update wishlist discount alert preference for a game")
-            .Accepts<WishlistUpdateRequest>("application/json")
-            .Produces(StatusCodes.Status204NoContent)
-            .Produces(StatusCodes.Status404NotFound);
+            .Accepts<WishlistUpdateRequest>("application/json");
 
         wishlistGroup.MapDelete("/{slug}", RemoveWishlistAsync)
             .WithName("RemoveWishlistItem")
-            .WithSummary("Remove a game from the current player's wishlist")
-            .Produces(StatusCodes.Status204NoContent)
-            .Produces(StatusCodes.Status404NotFound);
+            .WithSummary("Remove a game from the current player's wishlist");
 
         endpoints.MapGet("/api/platform-achievements", GetPlatformAchievementsAsync)
             .WithTags("Platform achievements")
             .WithName("GetPlatformAchievements")
             .WithSummary("Get platform-wide milestone achievements and player progress")
             .RequireAuthorization()
-            .RequireRateLimiting("standard")
-            .Produces<IReadOnlyList<PlatformAchievementResponse>>();
+            .RequireRateLimiting("standard");
 
         var notificationsGroup = endpoints.MapGroup("/api/notifications")
             .WithTags("Notifications")
@@ -131,19 +115,15 @@ public static class StoreAndSocialFeatureEndpoints
 
         notificationsGroup.MapGet("", GetNotificationsAsync)
             .WithName("GetNotifications")
-            .WithSummary("Get persisted notifications and unread count")
-            .Produces<NotificationFeedResponse>();
+            .WithSummary("Get persisted notifications and unread count");
 
         notificationsGroup.MapPost("/{notificationId:guid}/read", MarkNotificationReadAsync)
             .WithName("MarkNotificationRead")
-            .WithSummary("Mark a notification as read")
-            .Produces(StatusCodes.Status204NoContent)
-            .Produces(StatusCodes.Status404NotFound);
+            .WithSummary("Mark a notification as read");
 
         notificationsGroup.MapPost("/read-all", MarkAllNotificationsReadAsync)
             .WithName("MarkAllNotificationsRead")
-            .WithSummary("Mark all notifications for the current player as read")
-            .Produces<MarkNotificationsReadResponse>();
+            .WithSummary("Mark all notifications for the current player as read");
 
         return endpoints;
     }
@@ -372,6 +352,7 @@ public static class StoreAndSocialFeatureEndpoints
         StoreCheckoutRequest? request,
         ClaimsPrincipal principal,
         IStoreCatalogService storeService,
+        IWalletService walletService,
         CancellationToken cancellationToken)
     {
         var userId = TryGetUserId(principal);
@@ -393,6 +374,15 @@ public static class StoreAndSocialFeatureEndpoints
             request.GameSlugs,
             request.PaymentMethod,
             cancellationToken);
+
+        // Free orders complete above; paid orders are debited from the wallet balance.
+        if (outcome.Status == StoreCheckoutStatus.PaymentRequired
+            && string.Equals(request.PaymentMethod, "wallet", StringComparison.OrdinalIgnoreCase))
+        {
+            return WalletEndpointHelpers.ToHttpResult(
+                await walletService.PurchaseGamesAsync(userId.Value, request.GameSlugs, cancellationToken));
+        }
+
         return MapCheckoutOutcome(outcome);
     }
 

@@ -7,6 +7,10 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
+    <PackageReference Include="Scalar.AspNetCore" Version="3.4.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Plataforma.AuthApi.Tests" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Plataforma.Core\Plataforma.Core.csproj" />

@@ -100,6 +100,10 @@ public sealed class WalletService(
     private readonly WooviOptions woovi = configuredWoovi.Value;
     private readonly WalletOptions rules = configuredWallet.Value;
 
+    /// <summary>Appends the real Woovi failure to a user-facing message when debugging is enabled.</summary>
+    private string WithDiagnostic(string message, WooviApiException exception) =>
+        woovi.ExposeProviderErrors ? $"{message} [debug: {exception.Diagnostic}]" : message;
+
     /// <inheritdoc />
     public async Task<WalletSummaryResponse> GetSummaryAsync(Guid userId, CancellationToken cancellationToken)
     {
@@ -233,7 +237,7 @@ public sealed class WalletService(
             await database.SaveChangesAsync(CancellationToken.None);
             return ServiceResult<WalletDepositResponse>.Fail(
                 ServiceResultStatus.ProviderError,
-                "Não foi possível gerar o Pix. Tente novamente em instantes.");
+                WithDiagnostic("Não foi possível gerar o Pix. Tente novamente em instantes.", exception));
         }
 
         created.ProviderChargeId = charge.GlobalId;
@@ -978,7 +982,7 @@ public sealed class WalletService(
                 CancellationToken.None);
             return ServiceResult<WalletWithdrawalResponse>.Fail(
                 ServiceResultStatus.ProviderError,
-                "A Woovi recusou o pagamento; o valor voltou para a carteira do jogador.");
+                WithDiagnostic("A Woovi recusou o pagamento; o valor voltou para a carteira do jogador.", exception));
         }
         catch (WooviApiException exception)
         {
@@ -993,7 +997,7 @@ public sealed class WalletService(
                     CancellationToken.None);
             return ServiceResult<WalletWithdrawalResponse>.Fail(
                 ServiceResultStatus.ProviderError,
-                "Sem resposta da Woovi. O saque ficou em revisão; confira no painel antes de tentar de novo.");
+                WithDiagnostic("Sem resposta da Woovi. O saque ficou em revisão; confira no painel antes de tentar de novo.", exception));
         }
 
         logger.LogInformation("Payout sent for withdrawal {WithdrawalId}.", withdrawalId);

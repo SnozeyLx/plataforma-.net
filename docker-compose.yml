@@ -69,6 +69,7 @@ services:
       Payments__Woovi__ChargeExpiresInSeconds: ${WOOVI_CHARGE_EXPIRES_IN_SECONDS:-900}
       Payments__Woovi__ChargeComment: ${WOOVI_CHARGE_COMMENT:-Recarga de carteira na plataforma}
       Payments__Woovi__WebhookPublicKeyPem: ${WOOVI_WEBHOOK_PUBLIC_KEY_PEM:-}
+      Payments__Woovi__ExposeProviderErrors: ${WOOVI_DEBUG_ERRORS:-false}
       Wallet__MinDepositCents: ${WALLET_MIN_DEPOSIT_CENTS:-500}
       Wallet__MaxDepositCents: ${WALLET_MAX_DEPOSIT_CENTS:-100000}
       Wallet__WithdrawalsEnabled: ${WALLET_WITHDRAWALS_ENABLED:-true}

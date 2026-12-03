@@ -53,6 +53,12 @@ public sealed class WooviOptions
     /// <summary>Gets or sets the text shown to the payer in their bank app.</summary>
     public string ChargeComment { get; set; } = "Recarga de carteira na plataforma";
 
+    /// <summary>
+    /// Gets or sets whether error responses include the real Woovi failure (HTTP status, Woovi message,
+    /// Cloudflare ray id and IP, or the network error). Never includes the AppID. For debugging only.
+    /// </summary>
+    public bool ExposeProviderErrors { get; set; }
+
     /// <summary>Gets whether Pix can be used.</summary>
     public bool IsConfigured => !string.IsNullOrWhiteSpace(AppId);
 }

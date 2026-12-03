@@ -43,11 +43,21 @@ public sealed record WooviPayment(string CorrelationId, string? Status, int Valu
 /// <see cref="StatusCode"/> is set when Woovi answered with an error: the operation was refused.
 /// It is <c>null</c> when Woovi was unreachable or timed out: the outcome is unknown.
 /// </remarks>
-public sealed class WooviApiException(string message, int? statusCode = null, Exception? innerException = null)
+public sealed class WooviApiException(
+    string message,
+    int? statusCode = null,
+    Exception? innerException = null,
+    string? diagnostic = null)
     : Exception(message, innerException)
 {
     /// <summary>Gets the HTTP status returned by Woovi, or <c>null</c> when there was no answer.</summary>
     public int? StatusCode { get; } = statusCode;
+
+    /// <summary>
+    /// Gets a short, secret-free description of the failure (status, Woovi message, Cloudflare ray id, network error),
+    /// shown to callers only when <c>Payments:Woovi:ExposeProviderErrors</c> is on.
+    /// </summary>
+    public string Diagnostic { get; } = diagnostic ?? message;
 
     /// <summary>Gets whether Woovi explicitly refused the request (so nothing was executed).</summary>
     public bool IsDefiniteRejection => StatusCode is >= 400;
@@ -249,7 +259,10 @@ public sealed class WooviClient(
             && !cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning(exception, "Woovi request to {Path} failed for {CorrelationId}.", path, correlationId);
-            throw new WooviApiException("Woovi API is unreachable.", innerException: exception);
+            throw new WooviApiException(
+                "Woovi API is unreachable.",
+                innerException: exception,
+                diagnostic: DescribeNetworkFailure(path, exception));
         }
 
         using (response)
@@ -263,12 +276,62 @@ public sealed class WooviClient(
                     correlationId,
                     (int)response.StatusCode,
                     body.Length <= 500 ? body : body[..500]);
-                throw new WooviApiException($"Woovi rejected the request ({(int)response.StatusCode}).", (int)response.StatusCode);
+                throw new WooviApiException(
+                    $"Woovi rejected the request ({(int)response.StatusCode}).",
+                    (int)response.StatusCode,
+                    diagnostic: DescribeRejection(path, (int)response.StatusCode, body));
             }
 
             return body;
         }
     }
+
+    /// <summary>Summarizes a Woovi error answer with only non-secret fields.</summary>
+    internal static string DescribeRejection(string path, int statusCode, string body)
+    {
+        var parts = new List<string> { $"Woovi HTTP {statusCode} em {path}" };
+        using var document = TryParse(body);
+        if (document is not null)
+        {
+            var root = document.RootElement;
+            foreach (var field in new[] { "error", "message", "ray_id", "ip_address" })
+            {
+                var value = GetString(root, field);
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    parts.Add($"{field}: {Truncate(value, 200)}");
+                }
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(body))
+        {
+            // Non-JSON answers are usually an HTML page from a proxy (Cloudflare); its title is enough.
+            var title = System.Text.RegularExpressions.Regex.Match(body, "<title>(.*?)</title>", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline);
+            parts.Add(title.Success ? $"página: {Truncate(title.Groups[1].Value.Trim(), 200)}" : "resposta não-JSON");
+        }
+
+        return string.Join(" | ", parts);
+    }
+
+    /// <summary>Summarizes a network failure (DNS, TLS, timeout, connection reset).</summary>
+    internal static string DescribeNetworkFailure(string path, Exception exception)
+    {
+        if (exception is TaskCanceledException)
+        {
+            return $"Woovi sem resposta em {path}: tempo esgotado";
+        }
+
+        var innermost = exception;
+        while (innermost.InnerException is not null)
+        {
+            innermost = innermost.InnerException;
+        }
+
+        var socketError = innermost is System.Net.Sockets.SocketException socket ? $" ({socket.SocketErrorCode})" : string.Empty;
+        return $"Falha de rede ao chamar a Woovi em {path}: {innermost.GetType().Name}{socketError}: {Truncate(innermost.Message, 200)}";
+    }
+
+    private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max] + "…";
 
     private static JsonDocument? TryParse(string json)
     {

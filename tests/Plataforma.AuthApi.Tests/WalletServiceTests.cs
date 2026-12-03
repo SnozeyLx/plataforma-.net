@@ -231,6 +231,21 @@ public sealed class WalletServiceTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ChargeFailure_ShowsWooviReasonOnlyInDebugMode(bool exposeErrors)
+    {
+        fixture.WooviOptions.ExposeProviderErrors = exposeErrors;
+        fixture.Woovi.FailCharges = true;
+
+        var result = await fixture.WithWalletAsync(wallet => wallet.CreateDepositAsync(userId, 5000, default));
+
+        Assert.AreEqual(ServiceResultStatus.ProviderError, result.Status);
+        Assert.AreEqual(exposeErrors, result.Error!.Contains("[debug: simulated]", StringComparison.Ordinal));
+        Assert.DoesNotContain("test-app", result.Error);
+    }
+
+    [TestMethod]
     public async Task PayoutRefusedByWoovi_IsReversedImmediately()
     {
         fixture.Rules.PayoutMode = WalletOptions.WooviPayoutMode;

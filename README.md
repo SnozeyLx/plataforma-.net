@@ -206,6 +206,15 @@ Para criar as tabelas em um banco local que já tenha as migrations de autentica
 dotnet ef database update --project .\src\Plataforma.Database\Plataforma.Database.csproj --startup-project .\src\Plataforma.AuthApi\Plataforma.AuthApi.csproj --context Plataforma.Database.PlatformDbContext
 ```
 
+## Documentação da API
+
+A Auth API publica uma referência interativa (Scalar) gerada do OpenAPI:
+
+- interface: `/api/docs` (local: `http://localhost:${AUTH_API_PORT}/api/docs`; produção: no subdomínio da Auth API);
+- documento OpenAPI: `/api/openapi/v1.json`, útil para gerar clientes ou importar no Postman/Insomnia.
+
+Fica ligada automaticamente em `Development`. No Docker e em produção, use `API_DOCS_ENABLED=true` no `.env`/`.env.production` e recrie a `auth-api`. Para testar rotas protegidas, faça `POST /api/auth/login` e cole o `accessToken` em *Authorize*. Valores monetários estão sempre em centavos; erros seguem `application/problem+json`, com a mensagem em `detail`.
+
 ## Carteira, itens e pagamentos Pix (Woovi)
 
 Cada jogador tem uma **carteira em reais**:

@@ -77,6 +77,36 @@ public sealed class WalletEndToEndTests
     }
 
     [TestMethod]
+    public async Task ApiDocs_AreServedOnlyWhenEnabled()
+    {
+        using var woovi = RSA.Create(2048);
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        await using var factory = CreateFactory(connection, woovi.ExportSubjectPublicKeyInfoPem());
+
+        // Off by default outside Development.
+        var hidden = factory.CreateClient();
+        Assert.AreEqual(HttpStatusCode.NotFound, (await hidden.GetAsync("/api/openapi/v1.json")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await hidden.GetAsync("/api/docs")).StatusCode);
+
+        await using var enabled = factory.WithWebHostBuilder(builder => builder.UseSetting("ApiDocs:Enabled", "true"));
+        var client = enabled.CreateClient();
+
+        var document = await client.GetFromJsonAsync<JsonElement>("/api/openapi/v1.json");
+        Assert.AreEqual("Plataforma API", document.GetProperty("info").GetProperty("title").GetString());
+        Assert.AreEqual("bearer", document.GetProperty("components").GetProperty("securitySchemes").GetProperty("Bearer").GetProperty("scheme").GetString());
+        var paths = document.GetProperty("paths");
+        Assert.IsTrue(paths.TryGetProperty("/api/wallet/deposits", out _));
+        Assert.IsTrue(paths.TryGetProperty("/api/market/listings", out _));
+        Assert.IsTrue(paths.GetProperty("/api/wallet").GetProperty("get").TryGetProperty("security", out _));
+        Assert.IsFalse(paths.GetProperty("/api/payments/woovi/webhook").GetProperty("post").TryGetProperty("security", out _));
+
+        var ui = await client.GetAsync("/api/docs");
+        Assert.AreEqual(HttpStatusCode.OK, ui.StatusCode);
+        StringAssert.Contains(await ui.Content.ReadAsStringAsync(), "Plataforma API");
+    }
+
+    [TestMethod]
     public async Task WithdrawalReview_IsOnlyForAdmins()
     {
         using var woovi = RSA.Create(2048);

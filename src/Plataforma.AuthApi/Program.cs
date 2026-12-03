@@ -31,7 +31,7 @@ if (string.IsNullOrWhiteSpace(connectionString))
 }
 
 builder.Services.AddProblemDetails();
-builder.Services.AddOpenApi();
+builder.Services.AddPlatformApiDocs();
 builder.Services.AddSignalR();
 
 var allowedCorsOrigins = CorsOriginHelper.ParseAllowedOrigins(builder.Configuration["Cors:AllowedOrigins"]);
@@ -204,10 +204,7 @@ app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 
-if (app.Environment.IsDevelopment())
-{
-    app.MapOpenApi();
-}
+app.MapPlatformApiDocs();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapAuthEndpoints();

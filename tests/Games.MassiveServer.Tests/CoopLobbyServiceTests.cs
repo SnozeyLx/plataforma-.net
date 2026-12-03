@@ -75,10 +75,46 @@ public sealed class CoopLobbyServiceTests
             Guid.NewGuid(),
             "Host",
             "Other Game",
-            gameMode: "blackjack");
+            gameMode: "buraco");
 
         Assert.AreEqual(CoopLobbyOperationStatus.InvalidPassword, missingPassword.Status);
         Assert.AreEqual(CoopLobbyOperationStatus.UnsupportedGameMode, unsupportedMode.Status);
+    }
+
+    [TestMethod]
+    public void Create_SupportsMultipleCardModesWithModeSpecificCapacities()
+    {
+        var service = CreateService(new AdjustableTimeProvider(
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+
+        var omaha = service.Create(Guid.NewGuid(), "H1", "Omaha Table", gameMode: "omaha", allowBots: true);
+        var shortDeck = service.Create(Guid.NewGuid(), "H2", "Short Deck Table", gameMode: "short-deck");
+        var blackjack = service.Create(Guid.NewGuid(), "H3", "Blackjack 21", gameMode: "blackjack", allowBots: true);
+        var truco = service.Create(Guid.NewGuid(), "H4", "Truco Paulista", gameMode: "truco");
+
+        Assert.AreEqual(CoopLobbyOperationStatus.Success, omaha.Status);
+        Assert.AreEqual(9, omaha.Lobby!.PlayerCapacity);
+        Assert.IsTrue(omaha.Lobby.AllowBots);
+
+        Assert.AreEqual(CoopLobbyOperationStatus.Success, shortDeck.Status);
+        Assert.AreEqual(9, shortDeck.Lobby!.PlayerCapacity);
+
+        Assert.AreEqual(CoopLobbyOperationStatus.Success, blackjack.Status);
+        Assert.AreEqual(7, blackjack.Lobby!.PlayerCapacity);
+
+        Assert.AreEqual(CoopLobbyOperationStatus.Success, truco.Status);
+        Assert.AreEqual(4, truco.Lobby!.PlayerCapacity);
+
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.AreEqual(
+                CoopLobbyOperationStatus.Success,
+                service.Join(truco.Lobby.LobbyId, Guid.NewGuid(), "Player " + i, CoopLobbyRole.Player).Status);
+        }
+
+        Assert.AreEqual(
+            CoopLobbyOperationStatus.RoleCapacityReached,
+            service.Join(truco.Lobby.LobbyId, Guid.NewGuid(), "Overflow", CoopLobbyRole.Player).Status);
     }
 
     [TestMethod]

@@ -51,6 +51,7 @@ public sealed class GameServerHostedService : BackgroundService
     private readonly int _maxReceivePayloadBytes;
     private readonly NetManager _netManager;
     private readonly IMatchmakingService _matchmakingService;
+    private readonly IPlatformTokenValidator? _tokenValidator;
     private readonly ILogger<GameServerHostedService> _logger;
     private readonly GameServerOptions _options;
     private long _lastPokerTickMs;
@@ -59,9 +60,11 @@ public sealed class GameServerHostedService : BackgroundService
     public GameServerHostedService(
         IMatchmakingService matchmakingService,
         IOptions<GameServerOptions> options,
-        ILogger<GameServerHostedService> logger)
+        ILogger<GameServerHostedService> logger,
+        IPlatformTokenValidator? tokenValidator = null)
     {
         _matchmakingService = matchmakingService;
+        _tokenValidator = tokenValidator;
         _logger = logger;
         _options = options.Value;
         _gameDataScratch = new byte[_options.MaximumGameDataBytes];
@@ -453,7 +456,8 @@ public sealed class GameServerHostedService : BackgroundService
         if (session.HasJoined && _rooms.TryGetValue(session.Connection.MatchId, out var room))
         {
             room.Remove(session);
-            room.PokerEngine?.RemoveMember(session.Connection.UserId);
+            room.TableEngine?.RemoveMember(session.Connection.UserId);
+            FlushPokerWalletSettlements(room.TableEngine);
             if (room.IsEmpty)
             {
                 if (room.IsLobbyMatch)
@@ -671,15 +675,17 @@ public sealed class GameServerHostedService : BackgroundService
         session.HasJoined = true;
         room.EmptySinceMs = null;
         _pendingHandshakeSessions.Remove(session);
-        if (IsPokerGame(session.Connection.GameCode))
+        if (IsCardTableGame(session.Connection.GameCode))
         {
-            room.PokerEngine ??= new PokerTableEngine(
+            room.TableEngine ??= CreateTableEngine(
                 session.Connection.MatchId,
-                session.Connection.AllowBots);
-            room.PokerEngine.AddMember(
+                session.Connection.AllowBots,
+                session.Connection.GameCode);
+            room.TableEngine.AddMember(
                 session.Connection.UserId,
                 session.DisplayName,
-                session.Connection.IsSpectator);
+                session.Connection.IsSpectator,
+                session.Connection.StartingCoins);
         }
 
         SendHandshakeAccepted(session);
@@ -810,14 +816,14 @@ public sealed class GameServerHostedService : BackgroundService
             return;
         }
 
-        if (session.Connection.IsSpectator && room.PokerEngine is null)
+        if (session.Connection.IsSpectator && room.TableEngine is null)
         {
             DisconnectMalformedSession(session, "spectators cannot send game data");
             return;
         }
 
         var scope = reader.GetByte();
-        if (room.PokerEngine is not null)
+        if (room.TableEngine is not null)
         {
             if (scope != GameDataScopeBroadcast)
             {
@@ -1100,7 +1106,7 @@ public sealed class GameServerHostedService : BackgroundService
                 return;
             }
 
-            var result = room.PokerEngine!.HandleCommand(sender.Connection.UserId, command);
+            var result = room.TableEngine!.HandleCommand(sender.Connection.UserId, command);
             if (result.DirectMessage is { Length: > 0 } directMessage)
             {
                 SendServerGameData(sender, directMessage);
@@ -1110,6 +1116,8 @@ public sealed class GameServerHostedService : BackgroundService
             {
                 BroadcastPokerSnapshots(room);
             }
+
+            FlushPokerWalletSettlements(room.TableEngine);
         }
         catch (JsonException exception)
         {
@@ -1120,7 +1128,7 @@ public sealed class GameServerHostedService : BackgroundService
 
     private void BroadcastPokerSnapshots(MatchRoom room)
     {
-        if (room.PokerEngine is null)
+        if (room.TableEngine is null)
         {
             return;
         }
@@ -1129,7 +1137,7 @@ public sealed class GameServerHostedService : BackgroundService
         {
             SendServerGameData(
                 target,
-                room.PokerEngine.CreateSnapshotMessage(target.Connection.UserId));
+                room.TableEngine.CreateSnapshotMessage(target.Connection.UserId));
         }
     }
 
@@ -1164,8 +1172,61 @@ public sealed class GameServerHostedService : BackgroundService
         target.Send(_v1Writer, DeliveryMethod.ReliableOrdered);
     }
 
-    private static bool IsPokerGame(string? gameCode) =>
-        string.Equals(gameCode, "poker", StringComparison.OrdinalIgnoreCase);
+    private void FlushPokerWalletSettlements(ITableGameEngine? tableEngine)
+    {
+        if (tableEngine is null || _tokenValidator is null || !tableEngine.IsPersistentWallet)
+        {
+            tableEngine?.DrainPendingWalletSettlements();
+            return;
+        }
+
+        var settlements = tableEngine.DrainPendingWalletSettlements();
+        if (settlements.Count == 0)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            foreach (var settlement in settlements)
+            {
+                try
+                {
+                    await _tokenValidator.ApplyPokerWalletDeltaAsync(
+                        settlement.UserId,
+                        settlement.Delta,
+                        CancellationToken.None);
+                }
+                catch (Exception exception)
+                {
+                    _logger.LogWarning(
+                        exception,
+                        "Failed to persist poker wallet delta {Delta} for user {UserId}.",
+                        settlement.Delta,
+                        settlement.UserId);
+                }
+            }
+        });
+    }
+
+    private static bool IsCardTableGame(string? gameCode) =>
+        CardGameModeCatalog.IsSupported(gameCode);
+
+    private static ITableGameEngine CreateTableEngine(Guid matchId, bool allowBots, string? gameCode)
+    {
+        CardGameModeCatalog.TryNormalize(gameCode, out var spec);
+        if (spec.Code == CardGameModeCatalog.Blackjack.Code)
+        {
+            return new BlackjackTableEngine(matchId, allowBots);
+        }
+
+        if (spec.Code == CardGameModeCatalog.Truco.Code)
+        {
+            return new TrucoTableEngine(matchId, allowBots);
+        }
+
+        return new PokerTableEngine(matchId, allowBots, spec.Code);
+    }
 
     private void BroadcastGameData(
         MatchRoom room,
@@ -1307,9 +1368,10 @@ public sealed class GameServerHostedService : BackgroundService
         {
             foreach (var room in _rooms.Values)
             {
-                if (room.PokerEngine?.Tick(pokerDeltaSeconds) == true)
+                if (room.TableEngine?.Tick(pokerDeltaSeconds) == true)
                 {
                     BroadcastPokerSnapshots(room);
+                    FlushPokerWalletSettlements(room.TableEngine);
                 }
             }
         }
@@ -1487,7 +1549,7 @@ public sealed class GameServerHostedService : BackgroundService
 
         public bool HasDirtyStates { get; set; }
 
-        public PokerTableEngine? PokerEngine { get; set; }
+        public ITableGameEngine? TableEngine { get; set; }
 
         public bool TryAdd(PlayerSession session)
         {

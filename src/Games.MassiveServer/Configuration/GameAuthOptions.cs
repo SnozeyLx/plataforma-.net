@@ -25,6 +25,9 @@ public sealed class GameAuthOptions
 
     /// <summary>Gets or sets an optional published game slug required to enqueue for matchmaking.</summary>
     public string? RequiredGameSlug { get; set; }
+
+    /// <summary>Gets or sets an optional shared key used to query and settle internal game wallets.</summary>
+    public string? InternalWalletKey { get; set; }
 }
 
 /// <summary>Validates platform authentication settings.</summary>

@@ -432,9 +432,18 @@ public sealed class StoreCatalogService(
             .Where(entry => entry.UserId == userId)
             .ToDictionaryAsync(entry => entry.PlatformAchievementId, cancellationToken);
 
+        var totalPlayers = await dbContext.Users.AsNoTracking().CountAsync(cancellationToken);
+        var unlockCounts = await dbContext.UserPlatformAchievements
+            .AsNoTracking()
+            .Where(entry => entry.CompletedAtUtc != null)
+            .GroupBy(entry => entry.PlatformAchievementId)
+            .Select(group => new { group.Key, Count = group.Count() })
+            .ToDictionaryAsync(entry => entry.Key, entry => entry.Count, cancellationToken);
+
         return definitions.Select(definition =>
         {
             progressById.TryGetValue(definition.Id, out var progress);
+            unlockCounts.TryGetValue(definition.Id, out var unlocked);
             return new PlatformAchievementResponse(
                 definition.Code,
                 definition.Name,
@@ -445,9 +454,103 @@ public sealed class StoreCatalogService(
                 progress?.ProgressCurrent ?? 0,
                 progress?.CompletedAtUtc.HasValue == true
                     ? AsUtcOffset(progress.CompletedAtUtc.Value)
-                    : null);
+                    : null,
+                UnlockPercent(unlocked, totalPlayers));
         }).ToArray();
     }
+
+    public async Task<IReadOnlyList<GameAchievementGroupResponse>> GetGameAchievementsAsync(
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        var ownedGameIds = await dbContext.GameEntitlements
+            .AsNoTracking()
+            .Where(entry => entry.UserId == userId)
+            .Select(entry => entry.GameId)
+            .ToListAsync(cancellationToken);
+        if (ownedGameIds.Count == 0)
+        {
+            return [];
+        }
+
+        var games = await dbContext.Games
+            .AsNoTracking()
+            .Where(game => ownedGameIds.Contains(game.Id))
+            .ToListAsync(cancellationToken);
+
+        var definitions = await dbContext.GameAchievements
+            .AsNoTracking()
+            .Where(entry => ownedGameIds.Contains(entry.GameId) && entry.Status == AchievementStatus.Active)
+            .ToListAsync(cancellationToken);
+        if (definitions.Count == 0)
+        {
+            return [];
+        }
+
+        var definitionIds = definitions.Select(entry => entry.Id).ToList();
+        var progressById = await dbContext.UserAchievementProgress
+            .AsNoTracking()
+            .Where(entry => entry.UserId == userId && definitionIds.Contains(entry.AchievementId))
+            .ToDictionaryAsync(entry => entry.AchievementId, cancellationToken);
+
+        var unlockCounts = await dbContext.UserAchievementProgress
+            .AsNoTracking()
+            .Where(entry => entry.CompletedAtUtc != null && definitionIds.Contains(entry.AchievementId))
+            .GroupBy(entry => entry.AchievementId)
+            .Select(group => new { group.Key, Count = group.Count() })
+            .ToDictionaryAsync(entry => entry.Key, entry => entry.Count, cancellationToken);
+
+        var ownerCounts = await dbContext.GameEntitlements
+            .AsNoTracking()
+            .Where(entry => ownedGameIds.Contains(entry.GameId))
+            .GroupBy(entry => entry.GameId)
+            .Select(group => new { group.Key, Count = group.Count() })
+            .ToDictionaryAsync(entry => entry.Key, entry => entry.Count, cancellationToken);
+
+        return games
+            .Select(game =>
+            {
+                ownerCounts.TryGetValue(game.Id, out var owners);
+                var items = definitions
+                    .Where(entry => entry.GameId == game.Id)
+                    .Select(definition =>
+                    {
+                        progressById.TryGetValue(definition.Id, out var progress);
+                        unlockCounts.TryGetValue(definition.Id, out var unlocked);
+                        return new GameAchievementResponse(
+                            definition.Code,
+                            definition.Name,
+                            definition.Description,
+                            definition.Points,
+                            definition.TargetProgress,
+                            progress?.ProgressCurrent ?? 0,
+                            progress?.CompletedAtUtc.HasValue == true
+                                ? AsUtcOffset(progress.CompletedAtUtc.Value)
+                                : null,
+                            UnlockPercent(unlocked, owners));
+                    })
+                    .OrderByDescending(entry => entry.CompletedAtUtc.HasValue)
+                    .ThenByDescending(entry => entry.CompletedAtUtc)
+                    .ThenByDescending(entry => entry.GlobalUnlockPercent)
+                    .ThenBy(entry => entry.Name)
+                    .ToArray();
+                return new GameAchievementGroupResponse(
+                    game.Id,
+                    game.Slug,
+                    game.Name,
+                    game.IconUrl,
+                    game.BannerUrl,
+                    items.Length,
+                    items.Count(entry => entry.CompletedAtUtc.HasValue),
+                    items);
+            })
+            .Where(group => group.TotalCount > 0)
+            .OrderBy(group => group.Name)
+            .ToArray();
+    }
+
+    private static double UnlockPercent(int unlocked, int population) =>
+        population <= 0 ? 0 : Math.Round(Math.Min(100.0, unlocked * 100.0 / population), 1);
 
     public async Task<NotificationFeedResponse> GetNotificationsAsync(
         Guid userId,

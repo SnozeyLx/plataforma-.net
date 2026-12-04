@@ -113,7 +113,34 @@ public sealed record PlatformAchievementResponse(
     int Points,
     long TargetProgress,
     long ProgressCurrent,
-    DateTimeOffset? CompletedAtUtc);
+    DateTimeOffset? CompletedAtUtc,
+    double GlobalUnlockPercent = 0);
+
+/// <summary>
+/// Per-game achievement item with player progress and global rarity.
+/// </summary>
+public sealed record GameAchievementResponse(
+    string Code,
+    string Name,
+    string? Description,
+    int Points,
+    long TargetProgress,
+    long ProgressCurrent,
+    DateTimeOffset? CompletedAtUtc,
+    double GlobalUnlockPercent);
+
+/// <summary>
+/// Achievements of one owned game, grouped for the achievements tab.
+/// </summary>
+public sealed record GameAchievementGroupResponse(
+    Guid GameId,
+    string Slug,
+    string Name,
+    string? IconUrl,
+    string? BannerUrl,
+    int TotalCount,
+    int UnlockedCount,
+    IReadOnlyList<GameAchievementResponse> Achievements);
 
 /// <summary>
 /// Notification item displayed in the topbar bell drawer.

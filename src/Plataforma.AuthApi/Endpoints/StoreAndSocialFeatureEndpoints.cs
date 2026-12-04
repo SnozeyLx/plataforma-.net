@@ -108,6 +108,13 @@ public static class StoreAndSocialFeatureEndpoints
             .RequireAuthorization()
             .RequireRateLimiting("standard");
 
+        endpoints.MapGet("/api/game-achievements", GetGameAchievementsAsync)
+            .WithTags("Game achievements")
+            .WithName("GetGameAchievements")
+            .WithSummary("Get achievements of every owned game with player progress and global unlock rates")
+            .RequireAuthorization()
+            .RequireRateLimiting("standard");
+
         var notificationsGroup = endpoints.MapGroup("/api/notifications")
             .WithTags("Notifications")
             .RequireAuthorization()
@@ -283,6 +290,20 @@ public static class StoreAndSocialFeatureEndpoints
         }
 
         return TypedResults.Ok(await storeService.GetPlatformAchievementsAsync(userId.Value, cancellationToken));
+    }
+
+    private static async Task<Results<Ok<IReadOnlyList<GameAchievementGroupResponse>>, UnauthorizedHttpResult>> GetGameAchievementsAsync(
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        return TypedResults.Ok(await storeService.GetGameAchievementsAsync(userId.Value, cancellationToken));
     }
 
     private static async Task<Results<Ok<NotificationFeedResponse>, UnauthorizedHttpResult>> GetNotificationsAsync(

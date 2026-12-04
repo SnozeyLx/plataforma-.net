@@ -3,6 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
+import { AchievementsPanel } from "@/components/achievements-panel";
 import { usePlatform } from "@/components/platform-provider";
 import {
   apiFetch,
@@ -17,7 +18,7 @@ import type {
 } from "@/lib/platform-types";
 import { formatPriceCents, marketPreviewItems } from "@/lib/store-catalog";
 
-type ProfileTab = "overview" | "data" | "wishlist" | "wallet";
+type ProfileTab = "overview" | "achievements" | "data" | "wishlist" | "wallet";
 
 export default function ProfilePage() {
   const {
@@ -154,7 +155,8 @@ export default function ProfilePage() {
       <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3 text-xs font-bold">
         {(
           [
-            { id: "overview", label: "Visão Geral & Conquistas Plataforma" },
+            { id: "overview", label: "Visão Geral" },
+            { id: "achievements", label: "Conquistas" },
             { id: "data", label: "Dados do Usuário & Segurança" },
             { id: "wishlist", label: `Lista de Desejos (${wishlist.length})` },
             { id: "wallet", label: "Carteira & Mercado (Fase 2)" },
@@ -253,6 +255,9 @@ export default function ProfilePage() {
           </aside>
         </div>
       )}
+
+      {/* ABA: CONQUISTAS (PLATAFORMA + JOGOS) */}
+      {tab === "achievements" && <AchievementsPanel />}
 
       {/* ABA 2: DADOS DO USUÁRIO, PRIVACIDADE & SEGURANÇA */}
       {tab === "data" && (

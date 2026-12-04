@@ -50,6 +50,10 @@ public interface IStoreCatalogService
         Guid userId,
         CancellationToken cancellationToken);
 
+    Task<IReadOnlyList<GameAchievementGroupResponse>> GetGameAchievementsAsync(
+        Guid userId,
+        CancellationToken cancellationToken);
+
     Task<NotificationFeedResponse> GetNotificationsAsync(
         Guid userId,
         int limit,

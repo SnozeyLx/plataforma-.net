@@ -220,6 +220,29 @@ export interface PlatformAchievementItem {
   targetProgress: number;
   progressCurrent: number;
   completedAtUtc: string | null;
+  globalUnlockPercent?: number;
+}
+
+export interface GameAchievementItem {
+  code: string;
+  name: string;
+  description: string | null;
+  points: number;
+  targetProgress: number;
+  progressCurrent: number;
+  completedAtUtc: string | null;
+  globalUnlockPercent: number;
+}
+
+export interface GameAchievementGroup {
+  gameId: string;
+  slug: string;
+  name: string;
+  iconUrl: string | null;
+  bannerUrl: string | null;
+  totalCount: number;
+  unlockedCount: number;
+  achievements: GameAchievementItem[];
 }
 
 export interface NotificationItem {

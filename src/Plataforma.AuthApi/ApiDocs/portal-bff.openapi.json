@@ -9,9 +9,28 @@
     { "name": "Sessão", "description": "Login, cadastro e sessão por cookies." },
     { "name": "Plataforma", "description": "Proxy autenticado para a Auth API." },
     { "name": "Matchmaking", "description": "Proxy autenticado para os servidores de jogo." },
-    { "name": "Saúde" }
+    { "name": "Saúde" },
+    { "name": "Pagamentos", "description": "Webhooks recebidos de provedores de pagamento." }
   ],
   "paths": {
+    "/api/payments/woovi/webhook": {
+      "post": {
+        "tags": ["Pagamentos"],
+        "summary": "Receber eventos assinados da Woovi (repasse para a Auth API)",
+        "description": "Endereço público para cadastrar no painel da Woovi. Não usa cookie de sessão: o corpo bruto e o header `x-webhook-signature` são repassados sem alteração para `POST /api/payments/woovi/webhook` da Auth API, que valida a assinatura RSA-SHA256. Corpo limitado a 256 KiB.",
+        "parameters": [
+          { "name": "x-webhook-signature", "in": "header", "required": false, "description": "Assinatura Base64 enviada pela Woovi.", "schema": { "type": "string" } }
+        ],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": {
+          "200": { "description": "Evento aceito (ou teste de cadastro do webhook)." },
+          "401": { "description": "Assinatura ausente ou inválida." },
+          "413": { "description": "Corpo maior que 256 KiB." },
+          "502": { "description": "Auth API inacessível; a Woovi reenvia depois." },
+          "503": { "description": "Woovi não configurada ou chaves públicas indisponíveis." }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "tags": ["Saúde"],

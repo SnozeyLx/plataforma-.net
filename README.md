@@ -270,7 +270,7 @@ O portal mostra tudo em `/carteira`: saldo, valor do inventário, mercado, extra
 ### Configurar
 
 1. Crie o AppID no sandbox ([app.woovi-sandbox.com](https://app.woovi-sandbox.com), **Administrador > API/Plugins**) e coloque em `WOOVI_APP_ID` no `.env`. Mantenha `WOOVI_BASE_URL=https://api.woovi-sandbox.com` e `WOOVI_EXPECTED_ENVIRONMENT=TESTING`.
-2. Cadastre o webhook na Woovi: `https://<dominio-da-auth-api>/api/payments/woovi/webhook`. Selecione os eventos:
+2. Cadastre o webhook na Woovi: `https://plataforma.crefeed.com.br/api/payments/woovi/webhook`. O portal expõe o mesmo caminho da Auth API e repassa o corpo e o header `x-webhook-signature` sem alterar; a Auth API valida a assinatura. Também funciona direto na Auth API (`https://<dominio-da-auth-api>/api/payments/woovi/webhook`), se ela tiver domínio público. Não use `/api/platform/...`: esse proxy exige sessão de usuário e responde `401` à Woovi. Selecione os eventos:
    - `OPENPIX:CHARGE_COMPLETED`
    - `OPENPIX:CHARGE_EXPIRED`
    - `PIX_TRANSACTION_REFUND_SENT_CONFIRMED`

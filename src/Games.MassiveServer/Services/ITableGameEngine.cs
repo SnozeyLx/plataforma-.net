@@ -19,4 +19,22 @@ public interface ITableGameEngine
     bool Tick(float deltaSeconds);
 
     IReadOnlyList<PokerWalletSettlement> DrainPendingWalletSettlements();
+
+    /// <summary>False once the table switched (or was created) as a coin-backed table without bots.</summary>
+    bool AllowBots { get; }
+
+    /// <summary>Occupied seats, bots included.</summary>
+    int SeatedCount { get; }
+
+    /// <summary>Occupied seats held by human players.</summary>
+    int SeatedHumanCount { get; }
+
+    /// <summary>Every seated player voted for "no bots"; the server must load the members' persistent balances.</summary>
+    bool RankedSwitchAwaitingBalances { get; }
+
+    /// <summary>Non-spectator members whose persistent balance is needed to switch the table.</summary>
+    IReadOnlyList<Guid> WalletMemberIds { get; }
+
+    /// <summary>Delivers the loaded balances (null when loading failed, which cancels the vote).</summary>
+    void ProvideRankedBalances(IReadOnlyDictionary<Guid, long>? balances);
 }

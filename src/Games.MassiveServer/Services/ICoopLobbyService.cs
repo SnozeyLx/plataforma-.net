@@ -27,4 +27,7 @@ public interface ICoopLobbyService
     bool Leave(Guid lobbyId, Guid userId);
 
     bool Heartbeat(Guid lobbyId, Guid userId);
+
+    /// <summary>Publishes the live table state (seated players, bots rule) reported by the game server.</summary>
+    void UpdateTableState(Guid lobbyId, int seatedCount, int seatedHumanCount, bool allowBots);
 }

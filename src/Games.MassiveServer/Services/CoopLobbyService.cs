@@ -279,6 +279,27 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
         return null;
     }
 
+    public void UpdateTableState(Guid lobbyId, int seatedCount, int seatedHumanCount, bool allowBots)
+    {
+        lock (_sync)
+        {
+            if (!_lobbies.TryGetValue(lobbyId, out var lobby))
+            {
+                return;
+            }
+
+            lobby.SeatedCount = Math.Max(0, seatedCount);
+            lobby.SeatedHumanCount = Math.Max(0, seatedHumanCount);
+            if (!allowBots)
+            {
+                lobby.AllowBots = false;
+            }
+        }
+    }
+
+    private static int CountWatching(Lobby lobby) =>
+        Math.Max(0, lobby.Members.Count - lobby.SeatedHumanCount);
+
     private static bool IsRoleFull(Lobby lobby, CoopLobbyRole role)
     {
         var roleCount = lobby.Members.Values.Count(member => member.Role == role);
@@ -300,7 +321,9 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
             lobby.CreatedAt,
             lobby.IsPrivate,
             lobby.GameMode,
-            lobby.AllowBots);
+            lobby.AllowBots,
+            lobby.SeatedCount,
+            CountWatching(lobby));
     }
 
     private static CoopLobbyResponse ToResponse(Lobby lobby, Guid viewerUserId)
@@ -330,7 +353,9 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
             members,
             lobby.IsPrivate,
             lobby.GameMode,
-            lobby.AllowBots);
+            lobby.AllowBots,
+            lobby.SeatedCount,
+            CountWatching(lobby));
     }
 
     private static string FormatRole(CoopLobbyRole role) =>
@@ -440,7 +465,9 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
         public string GameMode { get; } = gameMode;
         public int PlayerCapacity { get; } = playerCapacity;
         public bool IsPrivate { get; } = isPrivate;
-        public bool AllowBots { get; } = allowBots;
+        public bool AllowBots { get; set; } = allowBots;
+        public int SeatedCount { get; set; }
+        public int SeatedHumanCount { get; set; }
         public byte[]? PasswordSalt { get; } = passwordSalt;
         public byte[]? PasswordHash { get; } = passwordHash;
         public DateTimeOffset CreatedAt { get; } = createdAt;

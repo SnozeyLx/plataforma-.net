@@ -332,7 +332,7 @@ public sealed class PokerTableEngineTests
         var snapshot = ReadMessage(engine.CreateSnapshotMessage(playerId)).Snapshot!;
         var seat5 = snapshot.Seats[5];
         Assert.IsTrue(seat5.Occupied);
-        Assert.AreEqual("RichardVIP", seat5.DisplayName);
+        Assert.AreEqual("Richard", seat5.DisplayName, "The seat name comes from the account, not from the client.");
         Assert.AreEqual("avatar_04_emma", seat5.AvatarId);
         Assert.AreEqual("victory_dance", seat5.VictoryAnimId);
     }

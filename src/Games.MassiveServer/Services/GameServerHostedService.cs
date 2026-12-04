@@ -52,6 +52,8 @@ public sealed class GameServerHostedService : BackgroundService
     private readonly NetManager _netManager;
     private readonly IMatchmakingService _matchmakingService;
     private readonly IPlatformTokenValidator? _tokenValidator;
+    private readonly ICoopLobbyService? _lobbyService;
+    private readonly ConcurrentQueue<Action> _mainLoopActions = new();
     private readonly ILogger<GameServerHostedService> _logger;
     private readonly GameServerOptions _options;
     private long _lastPokerTickMs;
@@ -61,10 +63,12 @@ public sealed class GameServerHostedService : BackgroundService
         IMatchmakingService matchmakingService,
         IOptions<GameServerOptions> options,
         ILogger<GameServerHostedService> logger,
-        IPlatformTokenValidator? tokenValidator = null)
+        IPlatformTokenValidator? tokenValidator = null,
+        ICoopLobbyService? lobbyService = null)
     {
         _matchmakingService = matchmakingService;
         _tokenValidator = tokenValidator;
+        _lobbyService = lobbyService;
         _logger = logger;
         _options = options.Value;
         _gameDataScratch = new byte[_options.MaximumGameDataBytes];
@@ -662,7 +666,7 @@ public sealed class GameServerHostedService : BackgroundService
 
         if (!_rooms.TryGetValue(session.Connection.MatchId, out var room))
         {
-            room = new MatchRoom(session.Connection.LobbyId is not null);
+            room = new MatchRoom(session.Connection.LobbyId);
             _rooms.Add(session.Connection.MatchId, room);
         }
 
@@ -1209,6 +1213,88 @@ public sealed class GameServerHostedService : BackgroundService
         });
     }
 
+    /// <summary>
+    /// Runs work queued by background tasks, starts loading persistent balances for tables whose players all voted
+    /// for "no bots", and publishes each room's seated count / bots rule to the lobby list.
+    /// </summary>
+    private void UpdateRoomTableStates()
+    {
+        while (_mainLoopActions.TryDequeue(out var action))
+        {
+            action();
+        }
+
+        foreach (var room in _rooms.Values)
+        {
+            var engine = room.TableEngine;
+            if (engine is null)
+            {
+                continue;
+            }
+
+            if (engine.RankedSwitchAwaitingBalances && !room.RankedBalanceFetchInFlight)
+            {
+                StartRankedBalanceFetch(room, engine);
+            }
+
+            if (room.LobbyId is Guid lobbyId && _lobbyService is not null)
+            {
+                var state = (engine.SeatedCount, engine.SeatedHumanCount, engine.AllowBots);
+                if (room.PublishedTableState != state)
+                {
+                    room.PublishedTableState = state;
+                    _lobbyService.UpdateTableState(lobbyId, state.SeatedCount, state.SeatedHumanCount, state.AllowBots);
+                }
+            }
+        }
+    }
+
+    private void StartRankedBalanceFetch(MatchRoom room, ITableGameEngine engine)
+    {
+        room.RankedBalanceFetchInFlight = true;
+        var memberIds = engine.WalletMemberIds;
+        var validator = _tokenValidator;
+        _ = Task.Run(async () =>
+        {
+            Dictionary<Guid, long>? balances = null;
+            if (validator is not null)
+            {
+                try
+                {
+                    balances = [];
+                    foreach (var userId in memberIds)
+                    {
+                        var balance = await validator.GetPokerWalletBalanceAsync(userId, null, CancellationToken.None);
+                        if (balance is null)
+                        {
+                            balances = null;
+                            break;
+                        }
+
+                        balances[userId] = balance.Value;
+                    }
+                }
+                catch (Exception exception)
+                {
+                    _logger.LogWarning(exception, "Failed to load persistent balances for a table switching to no-bots.");
+                    balances = null;
+                }
+            }
+
+            _mainLoopActions.Enqueue(() =>
+            {
+                room.RankedBalanceFetchInFlight = false;
+                if (!ReferenceEquals(room.TableEngine, engine))
+                {
+                    return;
+                }
+
+                engine.ProvideRankedBalances(balances);
+                BroadcastPokerSnapshots(room);
+            });
+        });
+    }
+
     private static bool IsCardTableGame(string? gameCode) =>
         CardGameModeCatalog.IsSupported(gameCode);
 
@@ -1357,7 +1443,14 @@ public sealed class GameServerHostedService : BackgroundService
             .Select(entry => entry.Key)
             .ToArray())
         {
-            _rooms.Remove(matchId);
+            if (_rooms.Remove(matchId, out var removedRoom) && removedRoom.LobbyId is Guid removedLobbyId)
+            {
+                _lobbyService?.UpdateTableState(
+                    removedLobbyId,
+                    0,
+                    0,
+                    removedRoom.TableEngine?.AllowBots ?? true);
+            }
         }
 
         var pokerDeltaSeconds = _lastPokerTickMs == 0
@@ -1375,6 +1468,8 @@ public sealed class GameServerHostedService : BackgroundService
                 }
             }
         }
+
+        UpdateRoomTableStates();
 
         lock (_ipRateSync)
         {
@@ -1533,7 +1628,7 @@ public sealed class GameServerHostedService : BackgroundService
             new(WsEventKind.Disconnect, channel, null, false, null);
     }
 
-    private sealed class MatchRoom(bool isLobbyMatch)
+    private sealed class MatchRoom(Guid? lobbyId)
     {
         private readonly Dictionary<Guid, PlayerSession> _sessionsByUserId = [];
         private readonly Dictionary<ushort, PlayerSession> _sessionsBySlot = [];
@@ -1543,7 +1638,13 @@ public sealed class GameServerHostedService : BackgroundService
 
         public bool IsEmpty => JoinedSessions.Count == 0;
 
-        public bool IsLobbyMatch { get; } = isLobbyMatch;
+        public Guid? LobbyId { get; } = lobbyId;
+
+        public bool IsLobbyMatch => LobbyId is not null;
+
+        public bool RankedBalanceFetchInFlight { get; set; }
+
+        public (int SeatedCount, int SeatedHumanCount, bool AllowBots)? PublishedTableState { get; set; }
 
         public long? EmptySinceMs { get; set; }
 

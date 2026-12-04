@@ -21,6 +21,26 @@ public sealed class CoopLobbyServiceTests
         Assert.AreEqual(1, result.Lobby.PlayerCount);
         Assert.AreEqual(0, result.Lobby.SpectatorCount);
         Assert.IsTrue(result.Lobby.Members[0].IsHost);
+        Assert.AreEqual(0, result.Lobby.SeatedCount, "Creating a room does not seat the host.");
+        Assert.AreEqual(1, result.Lobby.WatchingCount);
+    }
+
+    [TestMethod]
+    public void UpdateTableState_PublishesSeatedCountAndNoBotsSwitch()
+    {
+        var service = CreateService(new AdjustableTimeProvider(
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+        var hostId = Guid.NewGuid();
+        var lobby = service.Create(hostId, "Host", "Bot Table", allowBots: true).Lobby!;
+
+        service.UpdateTableState(lobby.LobbyId, seatedCount: 3, seatedHumanCount: 1, allowBots: true);
+        var summary = service.List().Single();
+        Assert.AreEqual(3, summary.SeatedCount);
+        Assert.AreEqual(0, summary.WatchingCount);
+        Assert.IsTrue(summary.AllowBots);
+
+        service.UpdateTableState(lobby.LobbyId, seatedCount: 1, seatedHumanCount: 1, allowBots: false);
+        Assert.IsFalse(service.List().Single().AllowBots);
     }
 
     [TestMethod]

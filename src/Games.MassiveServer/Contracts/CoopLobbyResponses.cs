@@ -36,7 +36,9 @@ public sealed record CoopLobbySummaryResponse(
     DateTimeOffset CreatedAt,
     bool IsPrivate,
     string GameMode,
-    bool AllowBots);
+    bool AllowBots,
+    int SeatedCount = 0,
+    int WatchingCount = 0);
 
 public sealed record CoopLobbyMemberResponse(
     string Name,
@@ -56,7 +58,9 @@ public sealed record CoopLobbyResponse(
     IReadOnlyList<CoopLobbyMemberResponse> Members,
     bool IsPrivate,
     string GameMode,
-    bool AllowBots);
+    bool AllowBots,
+    int SeatedCount = 0,
+    int WatchingCount = 0);
 
 public sealed record CoopGameModeOptionResponse(
     string Code,

@@ -21,7 +21,8 @@ public sealed class TrucoTableEngine : ITableGameEngine
     private static readonly int[] PreferredSeatOrder = [0, 1, 2, 3];
 
     private readonly Guid _matchId;
-    private readonly bool _allowBots;
+    private bool _allowBots;
+    private readonly RankedTableSwitch _ranked = new();
     private readonly Seat[] _seats = Enumerable.Range(0, MaxSeats)
         .Select(index => new Seat(index))
         .ToArray();
@@ -34,6 +35,110 @@ public sealed class TrucoTableEngine : ITableGameEngine
     private readonly Dictionary<Guid, long> _pendingWalletDeltas = [];
 
     public bool IsPersistentWallet => !_allowBots;
+
+    public bool AllowBots => _allowBots;
+
+    public int SeatedCount => _seats.Count(seat => seat.Occupied);
+
+    public int SeatedHumanCount => _seats.Count(seat => seat.Occupied && !seat.IsBot);
+
+    public bool RankedSwitchAwaitingBalances => _ranked.AwaitingBalances;
+
+    public IReadOnlyList<Guid> WalletMemberIds =>
+        _members.Values.Where(member => !member.IsSpectator).Select(member => member.UserId).ToArray();
+
+    public void ProvideRankedBalances(IReadOnlyDictionary<Guid, long>? balances)
+    {
+        _ranked.ProvideBalances(balances);
+        if (balances is null)
+        {
+            _dealerMessage = "Não foi possível confirmar os saldos. Votem novamente para valer moedas.";
+        }
+    }
+
+    private Guid[] SeatedHumanIds() =>
+        _members.Values
+            .Where(member => member.SeatIndex >= 0 && !member.IsSpectator)
+            .Select(member => member.UserId)
+            .ToArray();
+
+    private bool BotsSeated() => _seats.Any(seat => seat.Occupied && seat.IsBot);
+
+    private PokerCommandResult ToggleRankedVote(TableMemberState member)
+    {
+        var error = _ranked.ToggleVote(member.UserId, _allowBots, SeatedHumanIds(), BotsSeated());
+        if (error is not null)
+        {
+            return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus(error));
+        }
+
+        if (_ranked.Requested)
+        {
+            _dealerMessage = "Todos votaram! A mesa passa a valer moedas ao fim da mão.";
+        }
+
+        return new PokerCommandResult(true);
+    }
+
+    /// <summary>Keeps the "no bots" vote in sync and, between hands, turns the table into a coin-backed one.</summary>
+    private bool UpdateRankedSwitch()
+    {
+        if (!_allowBots)
+        {
+            return false;
+        }
+
+        if (!_ranked.Requested)
+        {
+            return _ranked.Sync(SeatedHumanIds(), BotsSeated());
+        }
+
+        if (!(_phase is RoundPhase.WaitingForPlayers or RoundPhase.Showdown) || _ranked.Balances is not { } balances)
+        {
+            return false;
+        }
+
+        if (BotsSeated() || WalletMemberIds.Any(id => !balances.ContainsKey(id)))
+        {
+            _ranked.DiscardBalances();
+            if (BotsSeated())
+            {
+                _ranked.ProvideBalances(null);
+            }
+
+            return false;
+        }
+
+        foreach (var member in _members.Values)
+        {
+            if (member.IsSpectator)
+            {
+                continue;
+            }
+
+            var persisted = Math.Max(0, balances[member.UserId]);
+            if (member.SeatIndex >= 0)
+            {
+                var seat = _seats[member.SeatIndex];
+                var stack = Math.Min(DefaultBuyInAmount, persisted);
+                seat.Stack = stack;
+                seat.HandStartStack = stack;
+                member.Wallet = persisted - stack;
+            }
+            else
+            {
+                member.Wallet = persisted;
+            }
+
+            member.PersistedTotalCoins = persisted;
+        }
+
+        _pendingWalletDeltas.Clear();
+        _allowBots = false;
+        _ranked.Complete();
+        _dealerMessage = "Mesa valendo moedas! Bots não são mais permitidos.";
+        return true;
+    }
 
     private int _handCounter;
     private int _botCounter;
@@ -158,6 +263,8 @@ public sealed class TrucoTableEngine : ITableGameEngine
                 return AdvanceShowdown(member);
             case "replay":
                 return RequestReplay(command.HandId);
+            case "rankedvote":
+                return ToggleRankedVote(member);
             case "toggle-reveal":
                 if (_phase != RoundPhase.Showdown)
                 {
@@ -180,7 +287,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
             return false;
         }
 
-        var changed = false;
+        var changed = UpdateRankedSwitch();
         foreach (var seat in _seats)
         {
             if (!seat.Occupied || seat.IsBot || !seat.IsDisconnected)
@@ -274,6 +381,11 @@ public sealed class TrucoTableEngine : ITableGameEngine
 
     private PokerCommandResult Sit(TableMemberState member, PokerClientCommand command)
     {
+        if (_ranked.Requested)
+        {
+            return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("A mesa está passando a valer moedas. Sente-se quando a próxima mão começar."));
+        }
+
         if (member.SeatIndex >= 0)
         {
             return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("Você já está sentado na mesa."));
@@ -344,6 +456,11 @@ public sealed class TrucoTableEngine : ITableGameEngine
         if (!_allowBots)
         {
             return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("Bots desativados nesta sala."));
+        }
+
+        if (_ranked.Requested)
+        {
+            return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("Todos votaram para valer moedas. Bots não podem entrar."));
         }
 
         var seatIndex = FindPreferredAvailableSeat();
@@ -1361,6 +1478,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
             WinnerSummary = _winnerSummary,
             DeckCommitmentHash = _deckCommitmentHash,
             Seats = seatSnapshots,
+            RankedVote = _ranked.CreateSnapshot(userId, _allowBots, SeatedHumanIds(), BotsSeated()),
             RoundStats = _phase == RoundPhase.Showdown
                 ? _lastRoundStats.Select(stat => new PokerRoundPlayerStat
                 {

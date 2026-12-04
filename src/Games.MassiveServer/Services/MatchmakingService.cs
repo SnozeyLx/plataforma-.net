@@ -102,6 +102,11 @@ public sealed class MatchmakingService(
                 _matches.Add(match.MatchId, match);
                 _lobbyMatches[lobbyId] = match;
             }
+            else if (!allowBots)
+            {
+                // The room switched to a coin-backed table without bots.
+                match.AllowBots = false;
+            }
 
             var ticket = new QueueTicket(
                 userId,
@@ -488,7 +493,7 @@ public sealed class MatchmakingService(
 
         public Guid? LobbyId { get; } = lobbyId;
 
-        public bool AllowBots { get; } = allowBots;
+        public bool AllowBots { get; set; } = allowBots;
 
         public DateTimeOffset? EmptySinceAt { get; set; }
 

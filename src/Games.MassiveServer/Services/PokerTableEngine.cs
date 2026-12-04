@@ -129,6 +129,9 @@ public sealed class PokerRoomSnapshot
     public int TeamBTricks { get; init; }
     public int ManilhaRank { get; init; }
     public int MatchTargetScore { get; init; }
+
+    /// <summary>Unanimous vote that turns a bots-allowed table into a coin-backed one.</summary>
+    public PokerRankedVoteSnapshot RankedVote { get; init; } = new();
 }
 
 public sealed class PokerSeatSnapshot
@@ -216,7 +219,8 @@ public sealed class PokerTableEngine : ITableGameEngine
     private const long StartingWallet = 1200;
 
     private readonly Guid _matchId;
-    private readonly bool _allowBots;
+    private bool _allowBots;
+    private readonly RankedTableSwitch _ranked = new();
     private readonly CardGameModeSpec _modeSpec;
     private readonly Player[] _seats = Enumerable.Range(0, MaxSeats)
         .Select(index => new Player(index))
@@ -230,6 +234,110 @@ public sealed class PokerTableEngine : ITableGameEngine
     private readonly Dictionary<Guid, long> _pendingWalletDeltas = [];
 
     public bool IsPersistentWallet => !_allowBots;
+
+    public bool AllowBots => _allowBots;
+
+    public int SeatedCount => _seats.Count(seat => seat.Occupied);
+
+    public int SeatedHumanCount => _seats.Count(seat => seat.Occupied && !seat.IsBot);
+
+    public bool RankedSwitchAwaitingBalances => _ranked.AwaitingBalances;
+
+    public IReadOnlyList<Guid> WalletMemberIds =>
+        _members.Values.Where(member => !member.IsSpectator).Select(member => member.UserId).ToArray();
+
+    public void ProvideRankedBalances(IReadOnlyDictionary<Guid, long>? balances)
+    {
+        _ranked.ProvideBalances(balances);
+        if (balances is null)
+        {
+            _dealerMessage = "Não foi possível confirmar os saldos. Votem novamente para valer moedas.";
+        }
+    }
+
+    private Guid[] SeatedHumanIds() =>
+        _members.Values
+            .Where(member => member.SeatIndex >= 0 && !member.IsSpectator)
+            .Select(member => member.UserId)
+            .ToArray();
+
+    private bool BotsSeated() => _seats.Any(seat => seat.Occupied && seat.IsBot);
+
+    private PokerCommandResult ToggleRankedVote(Member member)
+    {
+        var error = _ranked.ToggleVote(member.UserId, _allowBots, SeatedHumanIds(), BotsSeated());
+        if (error is not null)
+        {
+            return DirectStatus(error);
+        }
+
+        if (_ranked.Requested)
+        {
+            _dealerMessage = "Todos votaram! A mesa passa a valer moedas ao fim da mão.";
+        }
+
+        return new PokerCommandResult(true);
+    }
+
+    /// <summary>Keeps the "no bots" vote in sync and, between hands, turns the table into a coin-backed one.</summary>
+    private bool UpdateRankedSwitch()
+    {
+        if (!_allowBots)
+        {
+            return false;
+        }
+
+        if (!_ranked.Requested)
+        {
+            return _ranked.Sync(SeatedHumanIds(), BotsSeated());
+        }
+
+        if (!(_street is PokerStreet.WaitingForPlayers or PokerStreet.Showdown) || _ranked.Balances is not { } balances)
+        {
+            return false;
+        }
+
+        if (BotsSeated() || WalletMemberIds.Any(id => !balances.ContainsKey(id)))
+        {
+            _ranked.DiscardBalances();
+            if (BotsSeated())
+            {
+                _ranked.ProvideBalances(null);
+            }
+
+            return false;
+        }
+
+        foreach (var member in _members.Values)
+        {
+            if (member.IsSpectator)
+            {
+                continue;
+            }
+
+            var persisted = Math.Max(0, balances[member.UserId]);
+            if (member.SeatIndex >= 0)
+            {
+                var seat = _seats[member.SeatIndex];
+                var stack = Math.Min(_defaultBuyIn, persisted);
+                seat.Stack = stack;
+                seat.HandStartStack = stack;
+                member.Wallet = persisted - stack;
+            }
+            else
+            {
+                member.Wallet = persisted;
+            }
+
+            member.PersistedTotalCoins = persisted;
+        }
+
+        _pendingWalletDeltas.Clear();
+        _allowBots = false;
+        _ranked.Complete();
+        _dealerMessage = "Mesa valendo moedas! Bots não são mais permitidos.";
+        return true;
+    }
 
     private int _handCounter;
     private int _botCounter;
@@ -360,6 +468,8 @@ public sealed class PokerTableEngine : ITableGameEngine
                 return AdvanceShowdown(member);
             case "replay":
                 return RequestReplay(command.HandId);
+            case "rankedvote":
+                return ToggleRankedVote(member);
             case "toggle-reveal":
                 return ToggleShowdownReveal(member, command.Reveal);
             case "disconnect":
@@ -381,7 +491,7 @@ public sealed class PokerTableEngine : ITableGameEngine
             return false;
         }
 
-        var changed = false;
+        var changed = UpdateRankedSwitch();
         foreach (var seat in _seats)
         {
             if (!seat.Occupied || seat.IsBot || !seat.IsDisconnected)
@@ -498,6 +608,11 @@ public sealed class PokerTableEngine : ITableGameEngine
 
     private PokerCommandResult Sit(Member member, PokerClientCommand command)
     {
+        if (_ranked.Requested)
+        {
+            return DirectStatus("A mesa está passando a valer moedas. Sente-se quando a próxima mão começar.");
+        }
+
         if (member.SeatIndex >= 0)
         {
             return DirectStatus("Você já está sentado à mesa.");
@@ -526,9 +641,7 @@ public sealed class PokerTableEngine : ITableGameEngine
         seat.Reset();
         seat.Occupied = true;
         seat.UserId = member.UserId;
-        seat.DisplayName = string.IsNullOrWhiteSpace(command.DisplayName)
-            ? member.DisplayName
-            : NormalizeDisplayName(command.DisplayName, member.UserId);
+        seat.DisplayName = member.DisplayName;
         seat.AvatarId = SanitizeToken(command.AvatarId, "avatar_default", 48);
         seat.VictoryAnimId = SanitizeToken(command.VictoryAnimId, "victory_cheers", 48);
         seat.Stack = buyIn;
@@ -623,6 +736,11 @@ public sealed class PokerTableEngine : ITableGameEngine
         if (!_allowBots)
         {
             return DirectStatus("Esta sala não permite bots.");
+        }
+
+        if (_ranked.Requested)
+        {
+            return DirectStatus("Todos votaram para valer moedas. Bots não podem entrar.");
         }
 
         var seatIndex = FindFirstEmptySeat();
@@ -1712,6 +1830,7 @@ public sealed class PokerTableEngine : ITableGameEngine
                 localSeatIndex,
                 localCardsRevealed,
                 _showdownWasUncontested)).ToArray(),
+            RankedVote = _ranked.CreateSnapshot(userId, _allowBots, SeatedHumanIds(), BotsSeated()),
             RoundStats = _lastRoundStats.Select(stat => stat.ToSnapshot(
                 localSeatIndex,
                 localCardsRevealed,

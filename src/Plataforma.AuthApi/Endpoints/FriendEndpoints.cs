@@ -27,74 +27,57 @@ public static partial class FriendEndpoints
 
         group.MapGet("", GetFriendsAsync)
             .WithName("GetFriends")
-            .WithSummary("List confirmed friends")
-            .Produces<IReadOnlyList<FriendResponse>>();
+            .WithSummary("List confirmed friends");
 
         group.MapGet("/search", SearchAsync)
             .WithName("SearchPlayers")
             .WithSummary("Search players by public gamertag")
-            .WithDescription("Searches a prefix of at least three characters and never searches by email.")
-            .Produces<IReadOnlyList<PlayerSearchResponse>>();
+            .WithDescription("Searches a prefix of at least three characters and never searches by email.");
 
         group.MapGet("/requests/incoming", GetIncomingRequestsAsync)
             .WithName("GetIncomingFriendRequests")
-            .WithSummary("List incoming friend requests")
-            .Produces<IReadOnlyList<FriendRequestResponse>>();
+            .WithSummary("List incoming friend requests");
 
         group.MapGet("/requests/outgoing", GetOutgoingRequestsAsync)
             .WithName("GetOutgoingFriendRequests")
-            .WithSummary("List outgoing friend requests")
-            .Produces<IReadOnlyList<FriendRequestResponse>>();
+            .WithSummary("List outgoing friend requests");
 
         group.MapPost("/requests", SendRequestAsync)
             .WithName("SendFriendRequest")
             .WithSummary("Send a friend request")
-            .Accepts<TargetPlayerRequest>("application/json")
-            .Produces<FriendRequestResponse>(StatusCodes.Status201Created)
-            .ProducesProblem(StatusCodes.Status400BadRequest)
-            .ProducesProblem(StatusCodes.Status401Unauthorized)
-            .ProducesProblem(StatusCodes.Status404NotFound)
-            .ProducesProblem(StatusCodes.Status409Conflict);
+            .Accepts<TargetPlayerRequest>("application/json");
 
         group.MapGet("/requests/{requestId:guid}", GetRequestAsync)
             .WithName("GetFriendRequest")
-            .WithSummary("Get a friend request")
-            .Produces<FriendRequestResponse>();
+            .WithSummary("Get a friend request");
 
         group.MapPost("/requests/{requestId:guid}/accept", AcceptRequestAsync)
             .WithName("AcceptFriendRequest")
-            .WithSummary("Accept an incoming friend request")
-            .Produces<FriendRequestResponse>();
+            .WithSummary("Accept an incoming friend request");
 
         group.MapPost("/requests/{requestId:guid}/decline", DeclineRequestAsync)
             .WithName("DeclineFriendRequest")
-            .WithSummary("Decline an incoming friend request")
-            .Produces(StatusCodes.Status204NoContent);
+            .WithSummary("Decline an incoming friend request");
 
         group.MapDelete("/requests/{requestId:guid}", CancelRequestAsync)
             .WithName("CancelFriendRequest")
-            .WithSummary("Cancel an outgoing friend request")
-            .Produces(StatusCodes.Status204NoContent);
+            .WithSummary("Cancel an outgoing friend request");
 
         group.MapDelete("/{friendUserId:guid}", RemoveFriendAsync)
             .WithName("RemoveFriend")
-            .WithSummary("Remove a confirmed friend")
-            .Produces(StatusCodes.Status204NoContent);
+            .WithSummary("Remove a confirmed friend");
 
         group.MapGet("/blocks", GetBlockedPlayersAsync)
             .WithName("GetBlockedPlayers")
-            .WithSummary("List blocked accounts")
-            .Produces<IReadOnlyList<BlockedPlayerResponse>>();
+            .WithSummary("List blocked accounts");
 
         group.MapPut("/blocks/{targetUserId:guid}", BlockPlayerAsync)
             .WithName("BlockPlayer")
-            .WithSummary("Block a player and remove any friendship")
-            .Produces(StatusCodes.Status204NoContent);
+            .WithSummary("Block a player and remove any friendship");
 
         group.MapDelete("/blocks/{targetUserId:guid}", UnblockPlayerAsync)
             .WithName("UnblockPlayer")
-            .WithSummary("Unblock a player")
-            .Produces(StatusCodes.Status204NoContent);
+            .WithSummary("Unblock a player");
 
         return group;
     }

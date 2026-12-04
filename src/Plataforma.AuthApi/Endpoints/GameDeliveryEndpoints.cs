@@ -24,41 +24,26 @@ public static class GameDeliveryEndpoints
         group.MapGet("/library", GetLibraryAsync)
             .WithName("GetPlayerGameLibrary")
             .WithSummary("Get the current player's owned games")
-            .WithDescription("Returns persistent entitlements and indicates which builds are configured.")
-            .Produces<IReadOnlyList<GameLibraryItemResponse>>();
+            .WithDescription("Returns persistent entitlements and indicates which builds are configured.");
 
         group.MapPut("/library/{slug}/favorite", SetLibraryFavoriteAsync)
             .WithName("SetLibraryGameFavorite")
             .WithSummary("Toggle favorite status for an owned game in the library")
-            .Accepts<FavoriteToggleRequest>("application/json")
-            .Produces(StatusCodes.Status204NoContent)
-            .Produces(StatusCodes.Status404NotFound)
-            .ProducesValidationProblem();
+            .Accepts<FavoriteToggleRequest>("application/json");
 
         group.MapGet("/games/{slug}/access", GetBuildAccessAsync)
             .WithName("GetGameBuildAccess")
             .WithSummary("Get temporary access to an owned game build")
-            .WithDescription("Checks the player's entitlement and returns a short-lived Bunny CDN URL.")
-            .Produces<GameBuildAccessResponse>()
-            .Produces(StatusCodes.Status403Forbidden)
-            .Produces(StatusCodes.Status404NotFound)
-            .ProducesProblem(StatusCodes.Status503ServiceUnavailable)
-            .ProducesValidationProblem();
+            .WithDescription("Checks the player's entitlement and returns a short-lived Bunny CDN URL.");
 
         group.MapGet("/games/{slug}/entitlement", CheckEntitlementAsync)
             .WithName("CheckGameEntitlement")
-            .WithSummary("Verify whether the player owns a published game")
-            .Produces(StatusCodes.Status200OK)
-            .Produces(StatusCodes.Status403Forbidden)
-            .Produces(StatusCodes.Status404NotFound);
+            .WithSummary("Verify whether the player owns a published game");
 
         group.MapGet("/launcher/{platform}/access", GetLauncherDownloadAccessAsync)
             .WithName("GetLauncherDownloadAccess")
             .WithSummary("Get temporary access to a platform launcher")
             .WithDescription("Publicly returns a short-lived Bunny CDN URL for a supported launcher installer; game builds remain entitlement-protected.")
-            .Produces<LauncherDownloadAccessResponse>()
-            .ProducesValidationProblem()
-            .ProducesProblem(StatusCodes.Status503ServiceUnavailable)
             .AllowAnonymous();
 
         group.MapGet("/launcher/updates/{channel}/{assetName}", GetLauncherUpdateAssetAsync)

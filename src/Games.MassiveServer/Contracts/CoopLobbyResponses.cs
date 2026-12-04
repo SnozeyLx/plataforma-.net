@@ -57,3 +57,13 @@ public sealed record CoopLobbyResponse(
     bool IsPrivate,
     string GameMode,
     bool AllowBots);
+
+public sealed record CoopGameModeOptionResponse(
+    string Code,
+    string DisplayName,
+    int GameKind,
+    int MaxSeats,
+    int MinPlayersToStart,
+    bool AllowsSoloWithHouse);
+
+public sealed record CoopGameModeListResponse(IReadOnlyList<CoopGameModeOptionResponse> Modes);

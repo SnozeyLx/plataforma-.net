@@ -86,8 +86,7 @@ public static class AuthEndpoints
             .RequireRateLimiting("strict")
             .Accepts<ResetPasswordRequest>("application/json")
             .Produces<PasswordResetResponse>()
-            .ProducesValidationProblem()
-            .ProducesProblem(StatusCodes.Status400BadRequest);
+            .ProducesValidationProblem();
 
         group.MapGet("/me", GetCurrentUser)
             .WithName("GetCurrentUser")
@@ -104,7 +103,6 @@ public static class AuthEndpoints
             .Accepts<ChangePasswordRequest>("application/json")
             .Produces(StatusCodes.Status204NoContent)
             .ProducesValidationProblem()
-            .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status401Unauthorized);
 
         group.MapGet("/sessions", GetSessionsAsync)
@@ -133,8 +131,7 @@ public static class AuthEndpoints
             .RequireRateLimiting("strict")
             .Accepts<DeactivateAccountRequest>("application/json")
             .Produces(StatusCodes.Status204NoContent)
-            .ProducesValidationProblem()
-            .ProducesProblem(StatusCodes.Status400BadRequest);
+            .ProducesValidationProblem();
 
         return group;
     }

@@ -33,8 +33,8 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
             return new CoopLobbyOperationResult(CoopLobbyOperationStatus.InvalidName);
         }
 
-        var normalizedGameMode = NormalizeGameMode(gameMode);
-        if (normalizedGameMode is null)
+        var spec = NormalizeGameMode(gameMode);
+        if (spec is null)
         {
             return new CoopLobbyOperationResult(CoopLobbyOperationStatus.UnsupportedGameMode);
         }
@@ -61,7 +61,8 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
             var lobby = new Lobby(
                 Guid.NewGuid(),
                 normalizedLobbyName,
-                normalizedGameMode,
+                spec.Code,
+                spec.MaxSeats,
                 isPrivate,
                 allowBots,
                 passwordSalt,
@@ -282,7 +283,7 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
     {
         var roleCount = lobby.Members.Values.Count(member => member.Role == role);
         return role == CoopLobbyRole.Player
-            ? roleCount >= PlayerCapacity
+            ? roleCount >= lobby.PlayerCapacity
             : roleCount >= SpectatorCapacity;
     }
 
@@ -293,7 +294,7 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
             lobby.Name,
             lobby.HostName,
             lobby.Members.Values.Count(member => member.Role == CoopLobbyRole.Player),
-            PlayerCapacity,
+            lobby.PlayerCapacity,
             lobby.Members.Values.Count(member => member.Role == CoopLobbyRole.Spectator),
             SpectatorCapacity,
             lobby.CreatedAt,
@@ -319,7 +320,7 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
             lobby.Name,
             lobby.HostName,
             lobby.Members.Values.Count(member => member.Role == CoopLobbyRole.Player),
-            PlayerCapacity,
+            lobby.PlayerCapacity,
             lobby.Members.Values.Count(member => member.Role == CoopLobbyRole.Spectator),
             SpectatorCapacity,
             lobby.CreatedAt,
@@ -348,9 +349,9 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
             : normalized;
     }
 
-    private static string? NormalizeGameMode(string? gameMode) =>
-        string.Equals(gameMode?.Trim(), "poker", StringComparison.OrdinalIgnoreCase)
-            ? "poker"
+    private static CardGameModeSpec? NormalizeGameMode(string? gameMode) =>
+        CardGameModeCatalog.TryNormalize(gameMode, out var spec)
+            ? spec
             : null;
 
     private static bool TryCreatePasswordHash(
@@ -427,6 +428,7 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
         Guid lobbyId,
         string name,
         string gameMode,
+        int playerCapacity,
         bool isPrivate,
         bool allowBots,
         byte[]? passwordSalt,
@@ -436,6 +438,7 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
         public Guid LobbyId { get; } = lobbyId;
         public string Name { get; } = name;
         public string GameMode { get; } = gameMode;
+        public int PlayerCapacity { get; } = playerCapacity;
         public bool IsPrivate { get; } = isPrivate;
         public bool AllowBots { get; } = allowBots;
         public byte[]? PasswordSalt { get; } = passwordSalt;

@@ -172,6 +172,7 @@ builder.Services.AddAuthorization();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IPlayerPresenceTracker, PlayerPresenceTracker>();
 builder.Services.AddScoped<ITokenService, TokenService>();
+builder.Services.AddScoped<PokerWalletService>();
 builder.Services.AddScoped<IFriendService, FriendService>();
 builder.Services.AddScoped<IFriendChatService, FriendChatService>();
 builder.Services.AddScoped<IGameDeliveryService, GameDeliveryService>();
@@ -211,6 +212,7 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
     .WithTags("Health")
     .WithSummary("Check that the API is up");
 app.MapAuthEndpoints();
+app.MapPokerWalletEndpoints();
 app.MapProfileEndpoints();
 app.MapFriendEndpoints();
 app.MapFriendChatEndpoints();

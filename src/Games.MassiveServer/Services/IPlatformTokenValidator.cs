@@ -11,6 +11,20 @@ public interface IPlatformTokenValidator
         string accessToken,
         string gameSlug,
         CancellationToken cancellationToken);
+
+    /// <summary>Fetches the player's persistent Poker Party coin balance from the Auth API.</summary>
+    Task<long?> GetPokerWalletBalanceAsync(
+        Guid userId,
+        string? accessToken,
+        CancellationToken cancellationToken) =>
+        Task.FromResult<long?>(null);
+
+    /// <summary>Applies a signed delta to the player's persistent Poker Party coin balance.</summary>
+    Task<long?> ApplyPokerWalletDeltaAsync(
+        Guid userId,
+        long delta,
+        CancellationToken cancellationToken) =>
+        Task.FromResult<long?>(null);
 }
 
 /// <summary>Represents the validated identity extracted from a platform access token.</summary>

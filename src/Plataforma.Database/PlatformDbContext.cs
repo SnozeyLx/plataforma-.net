@@ -34,6 +34,11 @@ public sealed class PlatformDbContext(
     public DbSet<GamePlayerProgress> GamePlayerProgress => Set<GamePlayerProgress>();
 
     /// <summary>
+    /// Gets persistent per-game player wallets.
+    /// </summary>
+    public DbSet<GameWallet> GameWallets => Set<GameWallet>();
+
+    /// <summary>
     /// Gets the recorded game sessions.
     /// </summary>
     public DbSet<GameSession> GameSessions => Set<GameSession>();
@@ -330,6 +335,22 @@ public sealed class PlatformDbContext(
                 .HasForeignKey(progress => progress.GameId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(progress => new { progress.GameId, progress.Experience });
+        });
+
+        builder.Entity<GameWallet>(entity =>
+        {
+            entity.HasKey(wallet => new { wallet.UserId, wallet.GameId });
+            entity.Property(wallet => wallet.Coins)
+                .HasDefaultValue(1200L);
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(wallet => wallet.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<Game>()
+                .WithMany()
+                .HasForeignKey(wallet => wallet.GameId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(wallet => new { wallet.GameId, wallet.Coins });
         });
 
         builder.Entity<GameSession>(entity =>

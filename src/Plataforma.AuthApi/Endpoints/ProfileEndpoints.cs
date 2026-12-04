@@ -24,24 +24,19 @@ public static class ProfileEndpoints
 
         group.MapGet("", GetProfileAsync)
             .WithName("GetPlayerProfile")
-            .WithSummary("Get the current player's public profile")
-            .Produces<PlayerProfileResponse>();
+            .WithSummary("Get the current player's public profile");
 
         group.MapPut("/player-name", SetPlayerNameAsync)
             .WithName("SetPlayerName")
             .WithSummary("Set or update the current player's gamertag")
             .WithDescription("Gamertags are unique and searchable. Email addresses are never used for player discovery.")
-            .Accepts<SetPlayerNameRequest>("application/json")
-            .Produces<PlayerProfileResponse>();
+            .Accepts<SetPlayerNameRequest>("application/json");
 
         group.MapPut("", UpdateProfileAsync)
             .WithName("UpdatePlayerProfile")
             .WithSummary("Update the current player's profile")
             .WithDescription("Updates gamertag, avatar icon, bio, banner theme, language, and privacy controls.")
-            .Accepts<UpdatePlayerProfileRequest>("application/json")
-            .Produces<PlayerProfileResponse>()
-            .ProducesValidationProblem()
-            .ProducesProblem(StatusCodes.Status409Conflict);
+            .Accepts<UpdatePlayerProfileRequest>("application/json");
 
         endpoints.MapGet("/api/players/{playerName}", GetPublicProfileAsync)
             .WithTags("Player profile")
@@ -49,9 +44,7 @@ public static class ProfileEndpoints
             .WithSummary("Get a player's public profile by gamertag")
             .WithDescription("Respects account privacy settings and user blocks.")
             .AllowAnonymous()
-            .RequireRateLimiting("standard")
-            .Produces<PublicPlayerProfileResponse>()
-            .Produces(StatusCodes.Status404NotFound);
+            .RequireRateLimiting("standard");
 
         return group;
     }

@@ -586,6 +586,35 @@ namespace Plataforma.Database.Migrations
                     b.ToTable("GameSessions");
                 });
 
+            modelBuilder.Entity("Plataforma.Database.Entities.GameWallet", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("char(36)");
+
+                    b.Property<Guid>("GameId")
+                        .HasColumnType("char(36)");
+
+                    b.Property<long>("Coins")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1200L);
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateTime?>("LastBonusClaimedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.HasKey("UserId", "GameId");
+
+                    b.HasIndex("GameId", "Coins");
+
+                    b.ToTable("GameWallets");
+                });
+
             modelBuilder.Entity("Plataforma.Database.Entities.MarketListing", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1549,6 +1578,21 @@ namespace Plataforma.Database.Migrations
                         .WithMany()
                         .HasForeignKey("UserId", "GameId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Plataforma.Database.Entities.GameWallet", b =>
+                {
+                    b.HasOne("Plataforma.Database.Entities.Game", null)
+                        .WithMany()
+                        .HasForeignKey("GameId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Plataforma.Database.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

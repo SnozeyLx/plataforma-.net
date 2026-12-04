@@ -76,7 +76,8 @@ public sealed class MatchmakingService(
         Guid lobbyId,
         string gameCode,
         bool isSpectator,
-        bool allowBots = false)
+        bool allowBots = false,
+        long startingCoins = 1200)
     {
         lock (_sync)
         {
@@ -110,7 +111,8 @@ public sealed class MatchmakingService(
                 normalizedGameCode,
                 lobbyId,
                 isSpectator,
-                match.AllowBots);
+                match.AllowBots,
+                Math.Max(0, startingCoins));
             _tickets.Add(ticket.TicketId, ticket);
             AssignTicketToMatch(ticket, match, timeProvider.GetUtcNow());
             return ToResponse(ticket);
@@ -277,7 +279,8 @@ public sealed class MatchmakingService(
                     queueTicket.LobbyId,
                     queueTicket.GameCode,
                     queueTicket.IsSpectator,
-                    queueTicket.AllowBots);
+                    queueTicket.AllowBots,
+                    queueTicket.StartingCoins);
                 return true;
             }
 
@@ -327,7 +330,8 @@ public sealed class MatchmakingService(
                     queueTicket.LobbyId,
                     queueTicket.GameCode,
                     queueTicket.IsSpectator,
-                    queueTicket.AllowBots);
+                    queueTicket.AllowBots,
+                    queueTicket.StartingCoins);
                 return true;
             }
 
@@ -444,7 +448,8 @@ public sealed class MatchmakingService(
         string gameCode,
         Guid? lobbyId,
         bool isSpectator,
-        bool allowBots)
+        bool allowBots,
+        long startingCoins = 1200)
     {
         public Guid UserId { get; } = userId;
 
@@ -461,6 +466,8 @@ public sealed class MatchmakingService(
         public bool IsSpectator { get; } = isSpectator;
 
         public bool AllowBots { get; set; } = allowBots;
+
+        public long StartingCoins { get; } = startingCoins;
 
         public TicketStatus Status { get; set; } = TicketStatus.Queued;
 

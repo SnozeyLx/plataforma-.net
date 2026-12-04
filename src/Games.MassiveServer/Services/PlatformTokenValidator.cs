@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using Games.MassiveServer.Configuration;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
@@ -12,14 +13,17 @@ namespace Games.MassiveServer.Services;
 /// <summary>Validates platform bearer tokens locally when JWT keys are configured, or via the authentication API.</summary>
 public sealed class PlatformTokenValidator : IPlatformTokenValidator
 {
+    private const string InternalWalletHeader = "X-Internal-Wallet-Key";
     private readonly HttpClient _httpClient;
     private readonly TokenValidationParameters? _localValidationParameters;
+    private readonly string? _internalWalletKey;
 
     /// <summary>Creates a platform token validator.</summary>
     public PlatformTokenValidator(HttpClient httpClient, IOptions<GameAuthOptions> options)
     {
         _httpClient = httpClient;
         var authOptions = options.Value;
+        _internalWalletKey = ResolveInternalWalletKey(authOptions.InternalWalletKey, authOptions.JwtSigningKeyBase64);
         if (!string.IsNullOrWhiteSpace(authOptions.JwtSigningKeyBase64))
         {
             var signingKey = new SymmetricSecurityKey(Convert.FromBase64String(authOptions.JwtSigningKeyBase64));
@@ -87,6 +91,96 @@ public sealed class PlatformTokenValidator : IPlatformTokenValidator
         return true;
     }
 
+    /// <inheritdoc />
+    public async Task<long?> GetPokerWalletBalanceAsync(
+        Guid userId,
+        string? accessToken,
+        CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(accessToken))
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/api/games/poker-party/wallet");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            if (response.IsSuccessStatusCode)
+            {
+                var status = await response.Content.ReadFromJsonAsync<WalletCoinsResponse>(cancellationToken);
+                if (status is not null)
+                {
+                    return status.Coins;
+                }
+            }
+        }
+
+        if (string.IsNullOrEmpty(_internalWalletKey))
+        {
+            return null;
+        }
+
+        using var internalRequest = new HttpRequestMessage(
+            HttpMethod.Get,
+            $"/api/internal/games/poker-party/wallets/{userId:D}");
+        internalRequest.Headers.Add(InternalWalletHeader, _internalWalletKey);
+        using var internalResponse = await _httpClient.SendAsync(internalRequest, cancellationToken);
+        if (!internalResponse.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        var internalBody = await internalResponse.Content.ReadFromJsonAsync<WalletCoinsResponse>(cancellationToken);
+        return internalBody?.Coins;
+    }
+
+    /// <inheritdoc />
+    public async Task<long?> ApplyPokerWalletDeltaAsync(
+        Guid userId,
+        long delta,
+        CancellationToken cancellationToken)
+    {
+        if (delta == 0 || string.IsNullOrEmpty(_internalWalletKey))
+        {
+            return null;
+        }
+
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/api/internal/games/poker-party/wallets/{userId:D}/delta");
+        request.Headers.Add(InternalWalletHeader, _internalWalletKey);
+        request.Content = JsonContent.Create(new ApplyWalletDeltaRequest(delta));
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        var body = await response.Content.ReadFromJsonAsync<WalletCoinsResponse>(cancellationToken);
+        return body?.Coins;
+    }
+
+    private static string? ResolveInternalWalletKey(string? configuredKey, string? signingKeyBase64)
+    {
+        if (!string.IsNullOrWhiteSpace(configuredKey))
+        {
+            return configuredKey.Trim();
+        }
+
+        if (string.IsNullOrWhiteSpace(signingKeyBase64))
+        {
+            return null;
+        }
+
+        try
+        {
+            var signingBytes = Convert.FromBase64String(signingKeyBase64);
+            var tag = HMACSHA256.HashData(signingBytes, "internal-poker-wallet-v1"u8);
+            return Convert.ToHexString(tag);
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+    }
+
     private ValidatedPlayer? ValidateLocally(string accessToken)
     {
         try
@@ -115,4 +209,8 @@ public sealed class PlatformTokenValidator : IPlatformTokenValidator
     }
 
     private sealed record CurrentUserResponse(Guid UserId, string Email, string? PlayerName);
+
+    private sealed record WalletCoinsResponse(long Coins);
+
+    private sealed record ApplyWalletDeltaRequest(long Delta);
 }

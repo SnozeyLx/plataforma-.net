@@ -1,6 +1,4 @@
-using System.IO.Compression;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -80,6 +78,8 @@ public sealed class PokerRoomSnapshot
     public int CurrencyKind { get; init; }
     public string CurrencyLabel { get; init; } = "moedas";
     public bool ReplayEnabled { get; init; } = true;
+    public bool AllowBots { get; init; }
+    public bool IsPersistentWallet { get; init; } = true;
     public int MaxSeats { get; init; }
     public long SmallBlind { get; init; }
     public long BigBlind { get; init; }
@@ -193,9 +193,8 @@ public sealed class PokerReplayAction
     public long Amount { get; init; }
 }
 
-public sealed class PokerTableEngine
+public sealed class PokerTableEngine : ITableGameEngine
 {
-    private const byte CompressedMessageMarker = 1;
     private const int MaxSeats = 9;
     private const float TurnTimeLimitSeconds = 20f;
     private const float DisconnectGraceSeconds = 30f;
@@ -207,6 +206,7 @@ public sealed class PokerTableEngine
 
     private readonly Guid _matchId;
     private readonly bool _allowBots;
+    private readonly CardGameModeSpec _modeSpec;
     private readonly Player[] _seats = Enumerable.Range(0, MaxSeats)
         .Select(index => new Player(index))
         .ToArray();
@@ -216,6 +216,9 @@ public sealed class PokerTableEngine
     private readonly List<int> _dealtDeckIndices = new(52);
     private readonly List<PokerReplayAction> _actions = [];
     private readonly List<RoundStat> _lastRoundStats = [];
+    private readonly Dictionary<Guid, long> _pendingWalletDeltas = [];
+
+    public bool IsPersistentWallet => !_allowBots;
 
     private int _handCounter;
     private int _botCounter;
@@ -245,18 +248,33 @@ public sealed class PokerTableEngine
     private string _winnerSummary = string.Empty;
     private PokerStreet _street = PokerStreet.WaitingForPlayers;
 
-    public PokerTableEngine(Guid matchId, bool allowBots)
+    public PokerTableEngine(Guid matchId, bool allowBots, string gameMode = "poker")
     {
         _matchId = matchId;
         _allowBots = allowBots;
+        if (!CardGameModeCatalog.TryNormalize(gameMode, out var spec)
+            || (spec.Code != CardGameModeCatalog.Poker.Code
+                && spec.Code != CardGameModeCatalog.Omaha.Code
+                && spec.Code != CardGameModeCatalog.ShortDeck.Code))
+        {
+            throw new ArgumentOutOfRangeException(nameof(gameMode), gameMode, "Unsupported poker engine mode.");
+        }
+
+        _modeSpec = spec;
     }
 
-    public void AddMember(Guid userId, string displayName, bool isSpectator)
+    public void AddMember(Guid userId, string displayName, bool isSpectator, long startingCoins = StartingWallet)
     {
+        var normalizedCoins = Math.Max(0, startingCoins);
         if (!_members.TryGetValue(userId, out var member))
         {
-            member = new Member(userId, displayName, isSpectator);
+            member = new Member(userId, displayName, isSpectator, normalizedCoins);
             _members.Add(userId, member);
+        }
+        else if (member.SeatIndex < 0)
+        {
+            member.Wallet = normalizedCoins;
+            member.PersistedTotalCoins = normalizedCoins;
         }
 
         member.DisplayName = NormalizeDisplayName(displayName, userId);
@@ -715,8 +733,9 @@ public sealed class PokerTableEngine
 
     private PokerCommandResult RequestReplay(string requestedHandId)
     {
+        var expectedDeckSize = _modeSpec.Code == CardGameModeCatalog.ShortDeck.Code ? 36 : 52;
         if (!string.Equals(requestedHandId, _handId, StringComparison.Ordinal)
-            || _deck.Count != 52
+            || _deck.Count != expectedDeckSize
             || _street != PokerStreet.Showdown)
         {
             return DirectStatus("Replay indisponível para esta rodada.");
@@ -815,7 +834,8 @@ public sealed class PokerTableEngine
         _nextDeckIndex = 0;
 
         var dealOrder = GetClockwiseActiveSeatsAfter(_dealerSeat);
-        for (var round = 0; round < 2; round++)
+        var holeCardCount = _modeSpec.Code == CardGameModeCatalog.Omaha.Code ? 4 : 2;
+        for (var round = 0; round < holeCardCount; round++)
         {
             foreach (var seatIndex in dealOrder)
             {
@@ -847,9 +867,10 @@ public sealed class PokerTableEngine
     private void ShuffleDeckWithCommitment()
     {
         _deck.Clear();
+        var minRank = _modeSpec.Code == CardGameModeCatalog.ShortDeck.Code ? 6 : 2;
         for (var suit = 0; suit < 4; suit++)
         {
-            for (var rank = 2; rank <= 14; rank++)
+            for (var rank = minRank; rank <= 14; rank++)
             {
                 _deck.Add(new PokerCard
                 {
@@ -1103,6 +1124,7 @@ public sealed class PokerTableEngine
         _street = PokerStreet.Showdown;
         _showdownSecondsRemaining = ShowdownSeconds;
         PrepareRoundStats();
+        RecordWalletSettlements();
     }
 
     private void ResolveShowdown()
@@ -1158,7 +1180,7 @@ public sealed class PokerTableEngine
 
         foreach (var seat in _seats.Where(seat => seat.ParticipatedInCurrentHand))
         {
-            seat.FinalHandDescription = seat.HoleCards.Count == 2
+            seat.FinalHandDescription = seat.HoleCards.Count >= 2
                 ? EvaluateBestHand(seat.HoleCards, _communityCards).DisplayName
                 : string.Empty;
         }
@@ -1185,6 +1207,7 @@ public sealed class PokerTableEngine
         _dealerMessage = _winnerSummary;
         _showdownSecondsRemaining = ShowdownSeconds;
         PrepareRoundStats();
+        RecordWalletSettlements();
     }
 
     private void PrepareRoundStats()
@@ -1310,20 +1333,29 @@ public sealed class PokerTableEngine
     {
         if (_communityCards.Count == 0 && bot.HoleCards.Count >= 2)
         {
-            var first = bot.HoleCards[0];
-            var second = bot.HoleCards[1];
-            var strength = ((first.Rank + second.Rank) / 28d) * 0.6;
-            if (first.Rank == second.Rank)
+            var bestPairStrength = 0.05;
+            for (var i = 0; i < bot.HoleCards.Count - 1; i++)
             {
-                strength += 0.32;
+                for (var j = i + 1; j < bot.HoleCards.Count; j++)
+                {
+                    var first = bot.HoleCards[i];
+                    var second = bot.HoleCards[j];
+                    var strength = ((first.Rank + second.Rank) / 28d) * 0.6;
+                    if (first.Rank == second.Rank)
+                    {
+                        strength += 0.32;
+                    }
+
+                    if (first.Suit == second.Suit)
+                    {
+                        strength += 0.08;
+                    }
+
+                    bestPairStrength = Math.Max(bestPairStrength, strength);
+                }
             }
 
-            if (first.Suit == second.Suit)
-            {
-                strength += 0.08;
-            }
-
-            return Math.Clamp(strength, 0.05, 0.98);
+            return Math.Clamp(bestPairStrength, 0.05, 0.98);
         }
 
         var category = (int)(EvaluateBestHand(bot.HoleCards, _communityCards).Score >> 24);
@@ -1456,6 +1488,55 @@ public sealed class PokerTableEngine
         {
             BeginHandIfReady();
         }
+
+        RecordWalletSettlements();
+    }
+
+    public IReadOnlyList<PokerWalletSettlement> DrainPendingWalletSettlements()
+    {
+        if (_allowBots || _pendingWalletDeltas.Count == 0)
+        {
+            _pendingWalletDeltas.Clear();
+            return [];
+        }
+
+        var result = _pendingWalletDeltas
+            .Where(pair => pair.Value != 0)
+            .Select(pair => new PokerWalletSettlement(pair.Key, pair.Value))
+            .ToArray();
+        _pendingWalletDeltas.Clear();
+        return result;
+    }
+
+    private void RecordWalletSettlements()
+    {
+        if (_allowBots)
+        {
+            return;
+        }
+
+        foreach (var member in _members.Values)
+        {
+            if (member.IsSpectator)
+            {
+                continue;
+            }
+
+            var seatStack = member.SeatIndex >= 0 ? _seats[member.SeatIndex].Stack : 0;
+            var currentTotal = member.Wallet > long.MaxValue - seatStack
+                ? long.MaxValue
+                : member.Wallet + seatStack;
+            var delta = currentTotal - member.PersistedTotalCoins;
+            if (delta == 0)
+            {
+                continue;
+            }
+
+            member.PersistedTotalCoins = currentTotal;
+            _pendingWalletDeltas[member.UserId] = _pendingWalletDeltas.TryGetValue(member.UserId, out var existing)
+                ? existing + delta
+                : delta;
+        }
     }
 
     private int CountEligiblePlayersForNewHand() =>
@@ -1492,11 +1573,16 @@ public sealed class PokerTableEngine
         var snapshot = new PokerRoomSnapshot
         {
             RoomId = _matchId.ToString("D"),
+            GameCode = _modeSpec.Code,
+            GameKind = _modeSpec.GameKind,
             HandId = _handId,
+            AllowBots = _allowBots,
+            IsPersistentWallet = !_allowBots,
             MaxSeats = MaxSeats,
             SmallBlind = _smallBlind,
             BigBlind = _bigBlind,
             DefaultBuyIn = _defaultBuyIn,
+            CenterBoardSlotCount = _modeSpec.CenterBoardSlotCount,
             PotTotal = _potTotal,
             CurrentHighestBet = _highestBet,
             CallAmountNeeded = toCall,
@@ -1592,82 +1678,48 @@ public sealed class PokerTableEngine
     }
 
     private PokerCommandResult DirectStatus(string message) =>
-        new(false, Serialize(new PokerServerMessage
-        {
-            Type = "status",
-            Message = message
-        }));
+        new(false, TableGameSupport.CreateDirectStatus(message));
 
-    private static byte[] Serialize(PokerServerMessage message)
+    private static byte[] Serialize(PokerServerMessage message) =>
+        TableGameSupport.Serialize(message);
+
+    private static string NormalizeDisplayName(string? displayName, Guid userId) =>
+        TableGameSupport.NormalizeDisplayName(displayName, userId);
+
+    private static string SanitizeToken(string? value, string fallback, int maxLength) =>
+        TableGameSupport.SanitizeToken(value, fallback, maxLength);
+
+    private static string ComputeDeckHash(IReadOnlyList<PokerCard> deck, string salt) =>
+        TableGameSupport.ComputeDeckHash(deck, salt);
+
+    private static string RankLabel(int rank) =>
+        TableGameSupport.RankLabel(rank);
+
+    public static (long Score, string DisplayName) EvaluateHandForMode(
+        string gameMode,
+        IReadOnlyList<PokerCard> hole,
+        IReadOnlyList<PokerCard> community)
     {
-        byte[] json = JsonSerializer.SerializeToUtf8Bytes(message, JsonOptions);
-        using var output = new MemoryStream();
-        output.WriteByte(CompressedMessageMarker);
-        using (var compressor = new GZipStream(output, CompressionLevel.Fastest, leaveOpen: true))
-        {
-            compressor.Write(json);
-        }
-
-        return output.ToArray();
+        CardGameModeCatalog.TryNormalize(gameMode, out var spec);
+        var isShortDeck = spec.Code == CardGameModeCatalog.ShortDeck.Code;
+        var evaluated = spec.Code == CardGameModeCatalog.Omaha.Code
+            ? EvaluateOmahaBestHand(hole, community, isShortDeck)
+            : EvaluateHoldemBestHand(hole, community, isShortDeck);
+        return (evaluated.Score, evaluated.DisplayName);
     }
 
-    private static string NormalizeDisplayName(string? displayName, Guid userId)
+    private EvaluatedHand EvaluateBestHand(IReadOnlyList<PokerCard> hole, IReadOnlyList<PokerCard> community)
     {
-        var normalized = displayName?.Trim();
-        return string.IsNullOrWhiteSpace(normalized)
-            ? "Player-" + userId.ToString("N")[..6]
-            : normalized[..Math.Min(normalized.Length, 32)];
+        var isShortDeck = _modeSpec.Code == CardGameModeCatalog.ShortDeck.Code;
+        return _modeSpec.Code == CardGameModeCatalog.Omaha.Code
+            ? EvaluateOmahaBestHand(hole, community, isShortDeck)
+            : EvaluateHoldemBestHand(hole, community, isShortDeck);
     }
 
-    private static string SanitizeToken(string? value, string fallback, int maxLength)
-    {
-        var trimmed = value?.Trim();
-        if (string.IsNullOrWhiteSpace(trimmed))
-        {
-            return fallback;
-        }
-
-        return trimmed[..Math.Min(trimmed.Length, maxLength)];
-    }
-
-    private static string ComputeDeckHash(IReadOnlyList<PokerCard> deck, string salt)
-    {
-        var text = new StringBuilder(256);
-        for (var i = 0; i < deck.Count; i++)
-        {
-            if (i > 0)
-            {
-                text.Append(',');
-            }
-
-            text.Append(RankLabel(deck[i].Rank)).Append(SuitLabel(deck[i].Suit));
-        }
-
-        text.Append('|').Append(salt);
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())))
-            .ToLowerInvariant();
-    }
-
-    private static string RankLabel(int rank) => rank switch
-    {
-        10 => "10",
-        11 => "J",
-        12 => "Q",
-        13 => "K",
-        14 => "A",
-        _ => rank.ToString()
-    };
-
-    private static string SuitLabel(int suit) => suit switch
-    {
-        0 => "S",
-        1 => "H",
-        2 => "D",
-        3 => "C",
-        _ => "?"
-    };
-
-    private static EvaluatedHand EvaluateBestHand(IReadOnlyList<PokerCard> hole, IReadOnlyList<PokerCard> community)
+    private static EvaluatedHand EvaluateHoldemBestHand(
+        IReadOnlyList<PokerCard> hole,
+        IReadOnlyList<PokerCard> community,
+        bool isShortDeck)
     {
         var cards = hole.Concat(community).ToArray();
         if (cards.Length < 5)
@@ -1682,7 +1734,7 @@ public sealed class PokerTableEngine
         for (var d = c + 1; d < cards.Length - 1; d++)
         for (var e = d + 1; e < cards.Length; e++)
         {
-            var hand = EvaluateFive([cards[a], cards[b], cards[c], cards[d], cards[e]]);
+            var hand = EvaluateFive([cards[a], cards[b], cards[c], cards[d], cards[e]], isShortDeck);
             if (best is null || hand.Score > best.Value.Score)
             {
                 best = hand;
@@ -1692,7 +1744,35 @@ public sealed class PokerTableEngine
         return best!.Value;
     }
 
-    private static EvaluatedHand EvaluateFive(PokerCard[] cards)
+    private static EvaluatedHand EvaluateOmahaBestHand(
+        IReadOnlyList<PokerCard> hole,
+        IReadOnlyList<PokerCard> community,
+        bool isShortDeck)
+    {
+        if (hole.Count < 2 || community.Count < 3)
+        {
+            var maxRank = hole.Concat(community).Select(card => card.Rank).DefaultIfEmpty(0).Max();
+            return new EvaluatedHand(0, maxRank <= 0 ? "Carta Alta" : "Carta Alta " + RankLabel(maxRank));
+        }
+
+        EvaluatedHand? best = null;
+        for (var h1 = 0; h1 < hole.Count - 1; h1++)
+        for (var h2 = h1 + 1; h2 < hole.Count; h2++)
+        for (var c1 = 0; c1 < community.Count - 2; c1++)
+        for (var c2 = c1 + 1; c2 < community.Count - 1; c2++)
+        for (var c3 = c2 + 1; c3 < community.Count; c3++)
+        {
+            var hand = EvaluateFive([hole[h1], hole[h2], community[c1], community[c2], community[c3]], isShortDeck);
+            if (best is null || hand.Score > best.Value.Score)
+            {
+                best = hand;
+            }
+        }
+
+        return best!.Value;
+    }
+
+    private static EvaluatedHand EvaluateFive(PokerCard[] cards, bool isShortDeck)
     {
         var ranks = cards.Select(card => card.Rank).OrderDescending().ToArray();
         var groups = ranks.GroupBy(rank => rank)
@@ -1701,7 +1781,7 @@ public sealed class PokerTableEngine
             .ThenByDescending(group => group.Rank)
             .ToArray();
         var isFlush = cards.All(card => card.Suit == cards[0].Suit);
-        var straightHigh = StraightHigh(ranks);
+        var straightHigh = StraightHigh(ranks, isShortDeck);
         int category;
         int[] tie;
         string label;
@@ -1718,9 +1798,15 @@ public sealed class PokerTableEngine
             tie = [groups[0].Rank, groups[1].Rank];
             label = "Quadra de " + RankLabel(groups[0].Rank);
         }
-        else if (groups[0].Count == 3 && groups[1].Count == 2)
+        else if (isShortDeck && isFlush)
         {
             category = 6;
+            tie = ranks;
+            label = "Flush";
+        }
+        else if (groups[0].Count == 3 && groups[1].Count == 2)
+        {
+            category = isShortDeck ? 5 : 6;
             tie = [groups[0].Rank, groups[1].Rank];
             label = "Full House";
         }
@@ -1770,7 +1856,7 @@ public sealed class PokerTableEngine
         return new EvaluatedHand(score, label);
     }
 
-    private static int StraightHigh(int[] descendingRanks)
+    private static int StraightHigh(int[] descendingRanks, bool isShortDeck)
     {
         var unique = descendingRanks.Distinct().OrderDescending().ToArray();
         if (unique.Length < 5)
@@ -1784,6 +1870,14 @@ public sealed class PokerTableEngine
             {
                 return unique[start];
             }
+        }
+
+        if (isShortDeck)
+        {
+            return unique.Contains(14) && unique.Contains(9) && unique.Contains(8)
+                && unique.Contains(7) && unique.Contains(6)
+                ? 9
+                : 0;
         }
 
         return unique.Contains(14) && unique.Contains(5) && unique.Contains(4)
@@ -1818,7 +1912,7 @@ public sealed class PokerTableEngine
         AllIn
     }
 
-    private sealed class Member(Guid userId, string displayName, bool isSpectator)
+    private sealed class Member(Guid userId, string displayName, bool isSpectator, long startingCoins)
     {
         public Guid UserId { get; } = userId;
         public string DisplayName { get; set; } = displayName;
@@ -1827,7 +1921,8 @@ public sealed class PokerTableEngine
         public bool ShowdownRevealOverride { get; set; }
         public int SeatIndex { get; set; } = -1;
         public int LastActionSequence { get; set; }
-        public long Wallet { get; set; } = StartingWallet;
+        public long Wallet { get; set; } = startingCoins;
+        public long PersistedTotalCoins { get; set; } = startingCoins;
     }
 
     private sealed class Player(int seatIndex)

@@ -337,6 +337,87 @@ public sealed class PokerTableEngineTests
         Assert.AreEqual("victory_dance", seat5.VictoryAnimId);
     }
 
+    [TestMethod]
+    public void BotRoom_LoadsRealStartingCoins_WithoutEmittingWalletSettlements()
+    {
+        var engine = new PokerTableEngine(Guid.NewGuid(), allowBots: true);
+        var playerId = Guid.NewGuid();
+        engine.AddMember(playerId, "Richard", isSpectator: false, startingCoins: 5000);
+
+        engine.HandleCommand(playerId, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 300 });
+        engine.HandleCommand(playerId, new PokerClientCommand { Type = "addbot", BuyInAmount = 300 });
+        engine.Tick(1.3f);
+
+        var snapshot = ReadMessage(engine.CreateSnapshotMessage(playerId)).Snapshot!;
+        Assert.IsTrue(snapshot.AllowBots);
+        Assert.IsFalse(snapshot.IsPersistentWallet);
+        Assert.AreEqual(4700L, snapshot.LocalWalletBalance);
+
+        // Player folds to bot: table chips change, but bot rooms never emit persistent wallet settlements.
+        if (snapshot.TurnSeat == 0)
+        {
+            engine.HandleCommand(playerId, new PokerClientCommand
+            {
+                Type = "action",
+                HandId = snapshot.HandId,
+                SequenceNumber = 1,
+                ActionType = 0
+            });
+        }
+        else
+        {
+            engine.Tick(1.0f);
+            var afterBot = ReadMessage(engine.CreateSnapshotMessage(playerId)).Snapshot!;
+            if (afterBot.TurnSeat == 0)
+            {
+                engine.HandleCommand(playerId, new PokerClientCommand
+                {
+                    Type = "action",
+                    HandId = afterBot.HandId,
+                    SequenceNumber = 1,
+                    ActionType = 0
+                });
+            }
+        }
+
+        Assert.IsEmpty(engine.DrainPendingWalletSettlements());
+    }
+
+    [TestMethod]
+    public void PvpRoom_EmitsExactNetWalletSettlementsAfterHandSettles()
+    {
+        var engine = new PokerTableEngine(Guid.NewGuid(), allowBots: false);
+        var p1 = Guid.NewGuid();
+        var p2 = Guid.NewGuid();
+        engine.AddMember(p1, "P1", isSpectator: false, startingCoins: 5000);
+        engine.AddMember(p2, "P2", isSpectator: false, startingCoins: 2500);
+
+        engine.HandleCommand(p1, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 300 });
+        engine.HandleCommand(p2, new PokerClientCommand { Type = "sit", SeatIndex = 1, BuyInAmount = 300 });
+        engine.Tick(1.3f);
+
+        var snap = ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!;
+        Assert.IsFalse(snap.AllowBots);
+        Assert.IsTrue(snap.IsPersistentWallet);
+
+        var folder = snap.TurnSeat == 0 ? p1 : p2;
+        var winner = folder == p1 ? p2 : p1;
+        engine.HandleCommand(folder, new PokerClientCommand
+        {
+            Type = "action",
+            HandId = snap.HandId,
+            SequenceNumber = 1,
+            ActionType = 0
+        });
+
+        var settlements = engine.DrainPendingWalletSettlements().ToDictionary(s => s.UserId, s => s.Delta);
+        Assert.HasCount(2, settlements);
+        Assert.IsGreaterThan(0L, settlements[winner]);
+        Assert.IsLessThan(0L, settlements[folder]);
+        Assert.AreEqual(0L, settlements[winner] + settlements[folder]);
+        Assert.IsEmpty(engine.DrainPendingWalletSettlements());
+    }
+
     private static PokerServerMessage ReadMessage(byte[] payload)
     {
         if (payload.Length > 0 && payload[0] == 1)

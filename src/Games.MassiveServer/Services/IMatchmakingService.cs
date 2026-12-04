@@ -15,7 +15,8 @@ public interface IMatchmakingService
         Guid lobbyId,
         string gameCode,
         bool isSpectator,
-        bool allowBots = false);
+        bool allowBots = false,
+        long startingCoins = 1200);
 
     /// <summary>Returns a player's queue ticket when it belongs to that player.</summary>
     MatchmakingTicketResponse? GetTicket(Guid userId, Guid ticketId);
@@ -49,4 +50,5 @@ public sealed record PlayerConnection(
     Guid? LobbyId = null,
     string? GameCode = null,
     bool IsSpectator = false,
-    bool AllowBots = false);
+    bool AllowBots = false,
+    long StartingCoins = 1200);

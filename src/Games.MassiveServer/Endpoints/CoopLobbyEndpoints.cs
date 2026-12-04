@@ -14,6 +14,12 @@ public static class CoopLobbyEndpoints
             .WithTags("Coop Lobbies")
             .RequiresPlatformTokenInDocs();
 
+        group.MapGet("/modes", ListModesAsync)
+            .WithName("ListCoopGameModes")
+            .WithSummary("List supported card game modes and table capacities")
+            .RequireRateLimiting("matchmaking-read")
+            .Produces<CoopGameModeListResponse>();
+
         group.MapGet("/", ListAsync)
             .WithName("ListCoopLobbies")
             .WithSummary("List open cooperative game rooms")
@@ -93,6 +99,21 @@ public static class CoopLobbyEndpoints
         return auth is null
             ? TypedResults.Unauthorized()
             : TypedResults.Ok(new CoopLobbyListResponse(lobbyService.List()));
+    }
+
+    private static IResult ListModesAsync(HttpContext context)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        var modes = CardGameModeCatalog.All
+            .Select(spec => new CoopGameModeOptionResponse(
+                spec.Code,
+                spec.DisplayName,
+                spec.GameKind,
+                spec.MaxSeats,
+                spec.MinPlayersToStart,
+                spec.AllowsSoloWithHouse))
+            .ToArray();
+        return TypedResults.Ok(new CoopGameModeListResponse(modes));
     }
 
     private static async Task<IResult> CreateAsync(
@@ -265,13 +286,24 @@ public static class CoopLobbyEndpoints
                 title: "Join the room before requesting a game connection.");
         }
 
+        var isSpectator = string.Equals(lobby.MyRole, "spectator", StringComparison.Ordinal);
+        long startingCoins = TableGameSupport.DefaultStarterCoins;
+        if (!isSpectator && !lobby.AllowBots && CardGameModeCatalog.IsSupported(lobby.GameMode))
+        {
+            startingCoins = await tokenValidator.GetPokerWalletBalanceAsync(
+                auth.Player.UserId,
+                auth.AccessToken,
+                cancellationToken) ?? TableGameSupport.DefaultStarterCoins;
+        }
+
         var ticket = matchmakingService.EnqueueForLobby(
             auth.Player.UserId,
             auth.Player.PlayerName,
             lobbyId,
             lobby.GameMode,
-            string.Equals(lobby.MyRole, "spectator", StringComparison.Ordinal),
-            lobby.AllowBots);
+            isSpectator,
+            lobby.AllowBots,
+            startingCoins);
         return ticket is null
             ? Results.Problem(
                 statusCode: StatusCodes.Status409Conflict,

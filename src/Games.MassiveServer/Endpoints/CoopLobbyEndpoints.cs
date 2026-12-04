@@ -1,3 +1,4 @@
+using Plataforma.ApiDocs;
 using Games.MassiveServer.Configuration;
 using Games.MassiveServer.Contracts;
 using Games.MassiveServer.Services;
@@ -10,7 +11,8 @@ public static class CoopLobbyEndpoints
     public static RouteGroupBuilder MapCoopLobbyEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/coop/lobbies")
-            .WithTags("Coop Lobbies");
+            .WithTags("Coop Lobbies")
+            .RequiresPlatformTokenInDocs();
 
         group.MapGet("/", ListAsync)
             .WithName("ListCoopLobbies")

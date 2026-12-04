@@ -206,14 +206,22 @@ Para criar as tabelas em um banco local que já tenha as migrations de autentica
 dotnet ef database update --project .\src\Plataforma.Database\Plataforma.Database.csproj --startup-project .\src\Plataforma.AuthApi\Plataforma.AuthApi.csproj --context Plataforma.Database.PlatformDbContext
 ```
 
-## Documentação da API
+## Documentação das APIs
 
-A Auth API publica uma referência interativa (Scalar) gerada do OpenAPI:
+Uma referência interativa única (Scalar), servida pela Auth API em **`/api/docs`**, cobre todas as APIs do projeto — escolha no seletor do topo:
 
-- interface: `/api/docs` (local: `http://localhost:${AUTH_API_PORT}/api/docs`; produção: no subdomínio da Auth API);
-- documento OpenAPI: `/api/openapi/v1.json`, útil para gerar clientes ou importar no Postman/Insomnia.
+| Documento | Origem | OpenAPI |
+| --- | --- | --- |
+| Auth API | gerado do código | `/api/openapi/v1.json` |
+| Massive Server | gerado do código; a Auth API busca na rede interna | `/api/openapi/services/massive.json` |
+| Coop Server | gerado do código; idem | `/api/openapi/services/coop.json` |
+| Portal web (BFF Next.js) | escrito à mão em `src/Plataforma.AuthApi/ApiDocs/portal-bff.openapi.json` | `/api/openapi/services/portal.json` |
 
-Fica ligada automaticamente em `Development`. No Docker e em produção, use `API_DOCS_ENABLED=true` no `.env`/`.env.production` e recrie a `auth-api`. Para testar rotas protegidas, faça `POST /api/auth/login` e cole o `accessToken` em *Authorize*. Valores monetários estão sempre em centavos; erros seguem `application/problem+json`, com a mensagem em `detail`.
+- Local: `http://localhost:${AUTH_API_PORT}/api/docs`. Produção: no subdomínio da Auth API.
+- Liga sozinha em `Development`. No Docker e em produção, `API_DOCS_ENABLED=true` liga nos três serviços .NET; recrie `auth-api`, `massive-server` e `coop-server`. Deixe desligado quando não estiver usando: a referência lista todas as rotas, inclusive as de admin (que continuam exigindo token de admin).
+- O "Testar" de cada documento chama o endereço público do serviço: `API_DOCS_MASSIVE_PUBLIC_URL`, `API_DOCS_COOP_PUBLIC_URL` e `API_DOCS_PORTAL_PUBLIC_URL` (padrão: as portas locais).
+- Para rotas protegidas, faça `POST /api/auth/login` e cole o `accessToken` em *Authorize*; o token vale para todos os serviços. Valores monetários estão em centavos; erros seguem `application/problem+json`, com a mensagem em `detail`.
+- Rotas novas nos serviços .NET entram sozinhas (use `WithName`, `WithTags` e `WithSummary`). Rotas novas do portal em `src/app/api` precisam ser acrescentadas ao JSON do BFF.
 
 ## Carteira, itens e pagamentos Pix (Woovi)
 

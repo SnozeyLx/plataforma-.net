@@ -1,3 +1,4 @@
+using Plataforma.ApiDocs;
 using Games.MassiveServer.Configuration;
 using Games.MassiveServer.Contracts;
 using Games.MassiveServer.Services;
@@ -15,7 +16,8 @@ public static class MatchmakingEndpoints
     public static RouteGroupBuilder MapMatchmakingEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/matchmaking/tickets")
-            .WithTags("Matchmaking");
+            .WithTags("Matchmaking")
+            .RequiresPlatformTokenInDocs();
 
         group.MapPost("/", EnqueueAsync)
             .WithName("EnqueueForMatchmaking")

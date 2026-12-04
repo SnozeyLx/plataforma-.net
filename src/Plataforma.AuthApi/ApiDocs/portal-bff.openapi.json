@@ -1,0 +1,287 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "Portal web (BFF Next.js)",
+    "version": "v1",
+    "description": "Rotas do portal Next.js (`web/plataforma-web/src/app/api`). Elas são a camada *backend-for-frontend* usada pelo navegador: guardam os tokens em cookies `HttpOnly` (`platform_access` e `platform_refresh`), renovam a sessão sozinhas e repassam as chamadas para a Auth API e os servidores de jogo.\n\n**Autenticação:** por cookie de sessão, não por header. Faça `POST /api/auth/login` no próprio portal; as demais chamadas no mesmo navegador já seguem autenticadas.\n\n**Proteção CSRF:** requisições que alteram dados (POST, PUT, DELETE) precisam vir da mesma origem do portal; caso contrário a resposta é `403` com `Origem da requisição não permitida.`\n\n**Proxy da plataforma:** `/api/platform/{caminho}` repassa para `/api/{caminho}` da Auth API com o token da sessão. Por exemplo, `GET /api/platform/wallet` chama `GET /api/wallet`. Corpos e respostas são os mesmos documentados na Auth API.\n\nEste documento é mantido à mão: ao mudar uma rota em `src/app/api`, atualize `src/Plataforma.AuthApi/ApiDocs/portal-bff.openapi.json`."
+  },
+  "tags": [
+    { "name": "Sessão", "description": "Login, cadastro e sessão por cookies." },
+    { "name": "Plataforma", "description": "Proxy autenticado para a Auth API." },
+    { "name": "Matchmaking", "description": "Proxy autenticado para os servidores de jogo." },
+    { "name": "Saúde" }
+  ],
+  "paths": {
+    "/api/health": {
+      "get": {
+        "tags": ["Saúde"],
+        "summary": "Verificar se o portal alcança a Auth API",
+        "responses": {
+          "200": { "description": "Auth API acessível.", "content": { "application/json": { "example": { "status": "online" } } } },
+          "503": { "description": "Auth API inacessível.", "content": { "application/json": { "example": { "status": "offline", "title": "Não foi possível conectar à Auth API." } } } }
+        }
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "tags": ["Sessão"],
+        "summary": "Entrar e gravar os cookies de sessão",
+        "description": "Repassa para `POST /api/auth/login` da Auth API. Em caso de sucesso, os tokens vão para cookies `HttpOnly` e não aparecem no corpo da resposta.",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LoginRequest" } } }
+        },
+        "responses": {
+          "200": { "description": "Sessão criada.", "content": { "application/json": { "example": { "authenticated": true } } } },
+          "400": { "$ref": "#/components/responses/Problem" },
+          "401": { "$ref": "#/components/responses/Problem" },
+          "403": { "$ref": "#/components/responses/CrossOrigin" },
+          "429": { "description": "Muitas tentativas; aguarde alguns segundos." }
+        }
+      }
+    },
+    "/api/auth/register": {
+      "post": {
+        "tags": ["Sessão"],
+        "summary": "Criar conta",
+        "description": "Repassa para `POST /api/auth/register` da Auth API e devolve a mesma resposta.",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RegisterRequest" } } }
+        },
+        "responses": {
+          "201": { "description": "Conta criada." },
+          "400": { "$ref": "#/components/responses/Problem" },
+          "403": { "$ref": "#/components/responses/CrossOrigin" },
+          "409": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "tags": ["Sessão"],
+        "summary": "Sair (revoga o refresh token e apaga os cookies)",
+        "responses": {
+          "204": { "description": "Sessão encerrada." },
+          "403": { "$ref": "#/components/responses/CrossOrigin" }
+        }
+      }
+    },
+    "/api/auth/me": {
+      "get": {
+        "tags": ["Sessão"],
+        "summary": "Usuário da sessão atual",
+        "description": "Retorna `null` quando não há sessão. Se o access token expirou, renova com o refresh token e atualiza os cookies.",
+        "responses": {
+          "200": {
+            "description": "Usuário logado, ou `null`.",
+            "content": { "application/json": { "schema": { "oneOf": [ { "$ref": "#/components/schemas/CurrentUser" }, { "type": "null" } ] } } }
+          },
+          "503": { "description": "Auth API inacessível." }
+        }
+      }
+    },
+    "/api/auth/game-token": {
+      "get": {
+        "tags": ["Sessão"],
+        "summary": "Access token para o jogo WebGL",
+        "description": "Renova a sessão e entrega um access token novo para o cliente WebGL falar direto com os servidores de jogo.",
+        "responses": {
+          "200": { "description": "Token emitido.", "content": { "application/json": { "example": { "accessToken": "eyJhbGciOi..." } } } },
+          "401": { "description": "Sem sessão válida.", "content": { "application/json": { "example": { "accessToken": null } } } }
+        }
+      }
+    },
+    "/api/auth/forgot-password": {
+      "post": {
+        "tags": ["Sessão"],
+        "summary": "Pedir e-mail de redefinição de senha",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object", "required": ["email"], "properties": { "email": { "type": "string", "format": "email" } } } } }
+        },
+        "responses": {
+          "202": { "description": "Pedido aceito (a resposta é a mesma exista ou não a conta)." },
+          "403": { "$ref": "#/components/responses/CrossOrigin" }
+        }
+      }
+    },
+    "/api/auth/reset-password": {
+      "post": {
+        "tags": ["Sessão"],
+        "summary": "Redefinir a senha com o token do e-mail",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["email", "token", "newPassword"],
+                "properties": {
+                  "email": { "type": "string", "format": "email" },
+                  "token": { "type": "string" },
+                  "newPassword": { "type": "string", "minLength": 12, "maxLength": 128 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Senha alterada." },
+          "400": { "$ref": "#/components/responses/Problem" },
+          "403": { "$ref": "#/components/responses/CrossOrigin" }
+        }
+      }
+    },
+    "/api/platform/{path}": {
+      "parameters": [
+        {
+          "name": "path",
+          "in": "path",
+          "required": true,
+          "description": "Caminho da Auth API sem o prefixo `/api` (ex.: `wallet`, `wallet/deposits`, `store/games`). A query string é repassada.",
+          "schema": { "type": "string" }
+        }
+      ],
+      "get": {
+        "tags": ["Plataforma"],
+        "summary": "Proxy GET para a Auth API",
+        "description": "Repassa com o token da sessão. Catálogo (`store/...`), estúdios, perfis públicos e o launcher funcionam também sem sessão.",
+        "responses": {
+          "200": { "description": "Resposta da Auth API." },
+          "401": { "$ref": "#/components/responses/NoSession" }
+        }
+      },
+      "post": {
+        "tags": ["Plataforma"],
+        "summary": "Proxy POST para a Auth API",
+        "responses": {
+          "200": { "description": "Resposta da Auth API." },
+          "401": { "$ref": "#/components/responses/NoSession" },
+          "403": { "$ref": "#/components/responses/CrossOrigin" }
+        }
+      },
+      "put": {
+        "tags": ["Plataforma"],
+        "summary": "Proxy PUT para a Auth API",
+        "responses": {
+          "200": { "description": "Resposta da Auth API." },
+          "401": { "$ref": "#/components/responses/NoSession" },
+          "403": { "$ref": "#/components/responses/CrossOrigin" }
+        }
+      },
+      "delete": {
+        "tags": ["Plataforma"],
+        "summary": "Proxy DELETE para a Auth API",
+        "responses": {
+          "204": { "description": "Resposta da Auth API." },
+          "401": { "$ref": "#/components/responses/NoSession" },
+          "403": { "$ref": "#/components/responses/CrossOrigin" }
+        }
+      }
+    },
+    "/api/matchmaking/{mode}/tickets": {
+      "parameters": [ { "$ref": "#/components/parameters/Mode" } ],
+      "post": {
+        "tags": ["Matchmaking"],
+        "summary": "Entrar na fila do modo escolhido",
+        "description": "Repassa para `POST /api/matchmaking/tickets` do servidor do modo (Massive ou Coop) com o token da sessão.",
+        "responses": {
+          "202": { "description": "Na fila; consulte o ticket até `ready`." },
+          "401": { "$ref": "#/components/responses/NoSession" },
+          "403": { "$ref": "#/components/responses/CrossOrigin" }
+        }
+      }
+    },
+    "/api/matchmaking/{mode}/tickets/{ticketId}": {
+      "parameters": [
+        { "$ref": "#/components/parameters/Mode" },
+        { "name": "ticketId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+      ],
+      "get": {
+        "tags": ["Matchmaking"],
+        "summary": "Consultar o ticket (fila, partida pronta ou expirado)",
+        "responses": {
+          "200": { "description": "Estado do ticket, igual ao servidor de jogo." },
+          "400": { "description": "Ticket inválido." },
+          "401": { "$ref": "#/components/responses/NoSession" },
+          "404": { "description": "Ticket não encontrado." }
+        }
+      },
+      "delete": {
+        "tags": ["Matchmaking"],
+        "summary": "Sair da fila",
+        "responses": {
+          "204": { "description": "Ticket cancelado." },
+          "401": { "$ref": "#/components/responses/NoSession" },
+          "403": { "$ref": "#/components/responses/CrossOrigin" }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "Mode": {
+        "name": "mode",
+        "in": "path",
+        "required": true,
+        "description": "Servidor de jogo: `massive` ou `coop`.",
+        "schema": { "type": "string", "enum": ["massive", "coop"] }
+      }
+    },
+    "responses": {
+      "Problem": {
+        "description": "Erro repassado da Auth API (`application/problem+json`).",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "CrossOrigin": {
+        "description": "Requisição de outra origem.",
+        "content": { "application/json": { "example": { "title": "Origem da requisição não permitida." } } }
+      },
+      "NoSession": {
+        "description": "Sem sessão, ou sessão expirada.",
+        "content": { "application/json": { "example": { "title": "Autenticação necessária." } } }
+      }
+    },
+    "schemas": {
+      "LoginRequest": {
+        "type": "object",
+        "required": ["email", "password"],
+        "properties": {
+          "email": { "type": "string", "format": "email", "maxLength": 256 },
+          "password": { "type": "string", "maxLength": 128 },
+          "deviceName": { "type": ["string", "null"], "maxLength": 120 },
+          "clientPlatform": { "type": ["string", "null"], "maxLength": 24 }
+        }
+      },
+      "RegisterRequest": {
+        "type": "object",
+        "required": ["email", "password", "playerName"],
+        "properties": {
+          "email": { "type": "string", "format": "email", "maxLength": 256 },
+          "password": { "type": "string", "minLength": 12, "maxLength": 128, "description": "Maiúscula, minúscula, número e símbolo." },
+          "playerName": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_]+$" },
+          "acceptTerms": { "type": ["boolean", "null"] }
+        }
+      },
+      "CurrentUser": {
+        "type": "object",
+        "properties": {
+          "userId": { "type": "string", "format": "uuid" },
+          "email": { "type": "string" },
+          "playerName": { "type": ["string", "null"] },
+          "isAdmin": { "type": "boolean" }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "properties": {
+          "type": { "type": "string" },
+          "title": { "type": "string" },
+          "status": { "type": "integer" },
+          "detail": { "type": "string" }
+        }
+      }
+    }
+  }
+}

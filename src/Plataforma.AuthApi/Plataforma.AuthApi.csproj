@@ -10,10 +10,14 @@
     <PackageReference Include="Scalar.AspNetCore" Version="3.4.1" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="ApiDocs\portal-bff.openapi.json" LogicalName="Plataforma.AuthApi.ApiDocs.portal-bff.openapi.json" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="Plataforma.AuthApi.Tests" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Plataforma.Core\Plataforma.Core.csproj" />
     <ProjectReference Include="..\Plataforma.Database\Plataforma.Database.csproj" />
+    <ProjectReference Include="..\Plataforma.ApiDocs\Plataforma.ApiDocs.csproj" />
   </ItemGroup>
 </Project>

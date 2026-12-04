@@ -5,6 +5,7 @@ using Games.MassiveServer.Endpoints;
 using Games.MassiveServer.Services;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Options;
+using Plataforma.ApiDocs;
 using Plataforma.Core.Configuration;
 
 namespace Games.MassiveServer.Hosting;
@@ -37,7 +38,9 @@ public static class GameServerHost
         builder.Configuration["Matchmaking:ConnectionTicketLifetimeSeconds"] ??= "120";
 
         builder.Services.AddProblemDetails();
-        builder.Services.AddOpenApi();
+        builder.Services.AddPlatformOpenApi(
+            preset.SupportsRoomLobbies ? "Coop Server" : "Massive Server",
+            DescribeServer(preset));
 
         var allowedCorsOrigins = CorsOriginHelper.ParseAllowedOrigins(builder.Configuration["Cors:AllowedOrigins"]);
         builder.Services.AddCors(options =>
@@ -148,13 +151,11 @@ public static class GameServerHost
             KeepAliveInterval = TimeSpan.FromSeconds(20)
         });
 
-        if (app.Environment.IsDevelopment())
-        {
-            app.MapOpenApi();
-        }
+        app.MapPlatformOpenApi();
 
         app.MapGet("/health", () => TypedResults.Ok(new { status = "ok" }))
             .WithName("GetGameServerHealth")
+            .WithTags("Health")
             .WithSummary("Check game server health");
         app.MapMatchmakingEndpoints();
         if (preset.SupportsRoomLobbies)
@@ -165,5 +166,24 @@ public static class GameServerHost
         app.MapWebSocketGameEndpoint();
 
         return app;
+    }
+
+    private static string DescribeServer(GameServerPreset preset)
+    {
+        var mode = preset.SupportsRoomLobbies
+            ? $"Servidor dedicado do modo cooperativo (`{preset.GameCode}`, até {preset.MaxPlayers} jogadores), com salas personalizadas."
+            : $"Servidor dedicado do modo massivo (`{preset.GameCode}`, até {preset.MaxPlayers} jogadores por mundo persistente).";
+        return mode + $"""
+
+
+            **Fluxo de conexão:** entre na fila com `POST /api/matchmaking/tickets` e consulte o ticket até o estado `ready`.
+            A resposta traz um `connectionTicket` de uso único e curta validade, usado na conexão do jogo:
+
+            - **UDP** (clientes desktop): porta {preset.UdpPort}; o primeiro pacote leva só o `connectionTicket`, nunca o access token.
+            - **WebSocket** `GET /ws/game` (WebGL): ponte para o mesmo protocolo; o primeiro frame binário deve levar o `connectionTicket`.
+              Não aparece na lista abaixo porque o OpenAPI não descreve WebSocket.
+
+            O servidor valida o access token chamando a Auth API (`/api/auth/me`); ele não conhece a chave de assinatura JWT.
+            """;
     }
 }

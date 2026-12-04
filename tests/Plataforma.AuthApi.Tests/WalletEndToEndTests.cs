@@ -93,7 +93,7 @@ public sealed class WalletEndToEndTests
         var client = enabled.CreateClient();
 
         var document = await client.GetFromJsonAsync<JsonElement>("/api/openapi/v1.json");
-        Assert.AreEqual("Plataforma API", document.GetProperty("info").GetProperty("title").GetString());
+        Assert.AreEqual("Auth API", document.GetProperty("info").GetProperty("title").GetString());
         Assert.AreEqual("bearer", document.GetProperty("components").GetProperty("securitySchemes").GetProperty("Bearer").GetProperty("scheme").GetString());
         var paths = document.GetProperty("paths");
         Assert.IsTrue(paths.TryGetProperty("/api/wallet/deposits", out _));
@@ -101,9 +101,13 @@ public sealed class WalletEndToEndTests
         Assert.IsTrue(paths.GetProperty("/api/wallet").GetProperty("get").TryGetProperty("security", out _));
         Assert.IsFalse(paths.GetProperty("/api/payments/woovi/webhook").GetProperty("post").TryGetProperty("security", out _));
 
+        var portal = await client.GetFromJsonAsync<JsonElement>("/api/openapi/services/portal.json");
+        Assert.IsTrue(portal.GetProperty("paths").TryGetProperty("/api/platform/{path}", out _));
+        Assert.AreEqual(HttpStatusCode.NotFound, (await client.GetAsync("/api/openapi/services/unknown.json")).StatusCode);
+
         var ui = await client.GetAsync("/api/docs");
         Assert.AreEqual(HttpStatusCode.OK, ui.StatusCode);
-        StringAssert.Contains(await ui.Content.ReadAsStringAsync(), "Plataforma API");
+        StringAssert.Contains(await ui.Content.ReadAsStringAsync(), "api/openapi/services/portal.json");
     }
 
     [TestMethod]

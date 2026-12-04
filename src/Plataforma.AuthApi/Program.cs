@@ -31,7 +31,7 @@ if (string.IsNullOrWhiteSpace(connectionString))
 }
 
 builder.Services.AddProblemDetails();
-builder.Services.AddPlatformApiDocs();
+builder.Services.AddPlatformApiDocs(builder.Configuration);
 builder.Services.AddSignalR();
 
 var allowedCorsOrigins = CorsOriginHelper.ParseAllowedOrigins(builder.Configuration["Cors:AllowedOrigins"]);
@@ -206,7 +206,10 @@ app.UseAuthorization();
 
 app.MapPlatformApiDocs();
 
-app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
+    .WithName("GetHealth")
+    .WithTags("Health")
+    .WithSummary("Check that the API is up");
 app.MapAuthEndpoints();
 app.MapProfileEndpoints();
 app.MapFriendEndpoints();

@@ -71,6 +71,13 @@ services:
       Payments__Woovi__WebhookPublicKeyPem: ${WOOVI_WEBHOOK_PUBLIC_KEY_PEM:-}
       Payments__Woovi__ExposeProviderErrors: ${WOOVI_DEBUG_ERRORS:-false}
       ApiDocs__Enabled: ${API_DOCS_ENABLED:-false}
+      ApiDocs__PortalPublicUrl: ${API_DOCS_PORTAL_PUBLIC_URL:-http://localhost:${WEB_PORT:-3000}}
+      ApiDocs__Services__massive__Title: Massive Server
+      ApiDocs__Services__massive__OpenApiUrl: http://massive-server:8080/api/openapi/v1.json
+      ApiDocs__Services__massive__PublicUrl: ${API_DOCS_MASSIVE_PUBLIC_URL:-http://localhost:${MATCHMAKING_API_PORT:-5001}}
+      ApiDocs__Services__coop__Title: Coop Server
+      ApiDocs__Services__coop__OpenApiUrl: http://coop-server:8080/api/openapi/v1.json
+      ApiDocs__Services__coop__PublicUrl: ${API_DOCS_COOP_PUBLIC_URL:-http://localhost:${COOP_MATCHMAKING_API_PORT:-5002}}
       Wallet__MinDepositCents: ${WALLET_MIN_DEPOSIT_CENTS:-500}
       Wallet__MaxDepositCents: ${WALLET_MAX_DEPOSIT_CENTS:-100000}
       Wallet__WithdrawalsEnabled: ${WALLET_WITHDRAWALS_ENABLED:-true}
@@ -98,6 +105,7 @@ services:
     environment:
       ASPNETCORE_HTTP_PORTS: 8080
       GameAuth__BaseUrl: http://auth-api:8080
+      ApiDocs__Enabled: ${API_DOCS_ENABLED:-false}
       GameAuth__TimeoutSeconds: ${GAME_AUTH_TIMEOUT_SECONDS:-5}
       GameAuth__JwtIssuer: ${JWT_ISSUER:-plataforma-auth}
       GameAuth__JwtAudience: ${JWT_AUDIENCE:-plataforma-games}
@@ -139,6 +147,7 @@ services:
     environment:
       ASPNETCORE_HTTP_PORTS: 8080
       GameAuth__BaseUrl: http://auth-api:8080
+      ApiDocs__Enabled: ${API_DOCS_ENABLED:-false}
       GameAuth__TimeoutSeconds: ${GAME_AUTH_TIMEOUT_SECONDS:-5}
       GameAuth__JwtIssuer: ${JWT_ISSUER:-plataforma-auth}
       GameAuth__JwtAudience: ${JWT_AUDIENCE:-plataforma-games}

@@ -8,4 +8,7 @@
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.12" />
     <ProjectReference Include="..\Plataforma.Core\Plataforma.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Plataforma.ApiDocs\Plataforma.ApiDocs.csproj" />
+  </ItemGroup>
 </Project>

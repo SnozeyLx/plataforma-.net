@@ -456,10 +456,26 @@ public sealed class PokerTableEngine : ITableGameEngine
             var actingSeat = _seats[_turnSeat];
             if (actingSeat.IsBot)
             {
-                _botThinkRemaining -= deltaSeconds;
-                if (_botThinkRemaining <= 0)
+                // The turn clock also runs for bots: a stuck or failing decision must never stall the table.
+                _turnSecondsRemaining = Math.Max(0f, _turnSecondsRemaining - deltaSeconds);
+                if (_turnSecondsRemaining <= 0f)
                 {
-                    ExecuteBotTurn(actingSeat);
+                    AutoTimeoutCheckOrFold(actingSeat, "Tempo esgotado");
+                    return true;
+                }
+
+                _botThinkRemaining = Math.Max(0f, _botThinkRemaining - deltaSeconds);
+                if (_botThinkRemaining <= 0f)
+                {
+                    try
+                    {
+                        ExecuteBotTurn(actingSeat);
+                    }
+                    catch (Exception)
+                    {
+                        AutoTimeoutCheckOrFold(actingSeat, "Tempo esgotado");
+                    }
+
                     return true;
                 }
 
@@ -1629,8 +1645,6 @@ public sealed class PokerTableEngine : ITableGameEngine
 
     private int CountPlayersAbleToBet() =>
         _seats.Count(seat => seat.Occupied && seat.ParticipatedInCurrentHand && !seat.HasFolded && !seat.IsAllIn);
-
-    private int CountOccupiedSeats() => _seats.Count(seat => seat.Occupied);
 
     private bool IsBettingStreet() =>
         _street is PokerStreet.Preflop or PokerStreet.Flop or PokerStreet.Turn or PokerStreet.River;

@@ -216,10 +216,26 @@ public sealed class BlackjackTableEngine : ITableGameEngine
 
         if (turnSeat.IsBot)
         {
+            // The turn clock also runs for bots: a stuck or failing decision must never stall the table.
+            _turnSecondsRemaining = Math.Max(0f, _turnSecondsRemaining - deltaSeconds);
+            if (_turnSecondsRemaining <= 0f)
+            {
+                StandSeat(turnSeat, "Tempo esgotado (Parar)");
+                return true;
+            }
+
             _botThinkRemaining = Math.Max(0f, _botThinkRemaining - deltaSeconds);
             if (_botThinkRemaining <= 0f)
             {
-                ExecuteBotTurn(turnSeat);
+                try
+                {
+                    ExecuteBotTurn(turnSeat);
+                }
+                catch (Exception)
+                {
+                    StandSeat(turnSeat, "Tempo esgotado (Parar)");
+                }
+
                 return true;
             }
 

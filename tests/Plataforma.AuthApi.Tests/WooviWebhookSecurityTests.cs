@@ -143,9 +143,24 @@ public sealed class WooviWebhookSecurityTests
         Assert.IsTrue(Parse("""{"data_criacao":"2024-01-23T20:32:14.429Z","event":"OPENPIX:CHARGE_COMPLETED"}""").IsTestPing);
 
     [TestMethod]
+    public void DoubleEncodedRegistrationPing_IsRecognized()
+    {
+        // Exact body Woovi sent when registering the production webhook (a JSON string wrapping the object).
+        var parsed = Parse("""
+            "{\"data_criacao\":\"2026-12-04T01:53:55.549Z\",\"evento\":\"teste_webhook\",\"event\":\"OPENPIX:CHARGE_CREATED\"}"
+            """);
+
+        Assert.IsTrue(parsed.IsTestPing);
+        Assert.AreEqual("OPENPIX:CHARGE_CREATED", parsed.EventType);
+    }
+
+    [TestMethod]
     public void InvalidBodies_AreNotParsed()
     {
         Assert.IsNull(WooviWebhookEvent.Parse(Encoding.UTF8.GetBytes("{not json")));
+        Assert.IsNull(WooviWebhookEvent.Parse(Encoding.UTF8.GetBytes("\"\"")));
+        Assert.IsNull(WooviWebhookEvent.Parse(Encoding.UTF8.GetBytes("\"not json\"")));
+        Assert.IsNull(WooviWebhookEvent.Parse(Encoding.UTF8.GetBytes("\"\\\"still a string\\\"\"")));
         Assert.IsNull(WooviWebhookEvent.Parse(Encoding.UTF8.GetBytes("""{"charge":{}}""")));
     }
 

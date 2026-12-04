@@ -78,6 +78,28 @@ public sealed record WooviWebhookEvent(
             return null;
         }
 
+        // Some Woovi deliveries (e.g. the webhook registration test) arrive double-encoded:
+        // a JSON string whose content is the event object. Unwrap it once. The signature is
+        // always checked against the raw bytes, so this only changes how the payload is read.
+        if (document.RootElement.ValueKind == JsonValueKind.String)
+        {
+            var inner = document.RootElement.GetString();
+            document.Dispose();
+            if (string.IsNullOrWhiteSpace(inner))
+            {
+                return null;
+            }
+
+            try
+            {
+                document = JsonDocument.Parse(inner);
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+
         using (document)
         {
             var root = document.RootElement;

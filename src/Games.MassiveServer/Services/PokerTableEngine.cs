@@ -118,6 +118,17 @@ public sealed class PokerRoomSnapshot
     public PokerRoundPlayerStat[] RoundStats { get; init; } = [];
     public PokerCard[] CommunityCards { get; init; } = [];
     public int[] DealtDeckIndices { get; init; } = [];
+
+    /// <summary>Seat that placed each community card (-1 = dealer/board). Used by Truco to lay cards in front of players.</summary>
+    public int[] CommunityCardSeats { get; init; } = [];
+
+    /// <summary>Team match score (Truco tentos) and vazas won in the current hand.</summary>
+    public int TeamAScore { get; init; }
+    public int TeamBScore { get; init; }
+    public int TeamATricks { get; init; }
+    public int TeamBTricks { get; init; }
+    public int ManilhaRank { get; init; }
+    public int MatchTargetScore { get; init; }
 }
 
 public sealed class PokerSeatSnapshot
@@ -225,6 +236,7 @@ public sealed class PokerTableEngine : ITableGameEngine
     private int _actionSequence;
     private int _nextDeckIndex;
     private int _dealerSeat = -1;
+    private int _previousDealerSeat = -1;
     private int _smallBlindSeat = -1;
     private int _bigBlindSeat = -1;
     private int _turnSeat = -1;
@@ -388,19 +400,9 @@ public sealed class PokerTableEngine : ITableGameEngine
             {
                 if (IsBettingStreet() && seat.ParticipatedInCurrentHand)
                 {
-                    seat.LeaveAfterHand = true;
-                    if (!seat.HasFolded && !seat.IsAllIn)
+                    if (!seat.LeaveAfterHand)
                     {
-                        seat.HasFolded = true;
-                        seat.LastActionLabel = "Desconectou";
-                        if (CountNonFoldedInHand() <= 1)
-                        {
-                            ResolveSingleSurvivorWin();
-                        }
-                        else if (_turnSeat == seat.SeatIndex)
-                        {
-                            AdvanceTurnOrStreet();
-                        }
+                        LeaveSeatAfterCurrentHand(seat, "Desconectou");
                     }
                 }
                 else
@@ -552,28 +554,52 @@ public sealed class PokerTableEngine : ITableGameEngine
         }
 
         var seat = _seats[member.SeatIndex];
-        if (IsBettingStreet() && seat.ParticipatedInCurrentHand && !seat.HasFolded && !seat.IsAllIn)
+        if (IsBettingStreet() && seat.ParticipatedInCurrentHand)
         {
-            seat.LeaveAfterHand = true;
-            if (_turnSeat == seat.SeatIndex)
+            if (seat.LeaveAfterHand)
             {
-                ApplyAction(seat, PokerAction.Fold, 0, "Saiu da mesa (Fold)");
-            }
-            else
-            {
-                seat.HasFolded = true;
-                seat.LastActionLabel = "Saiu da mesa (Fold)";
-                if (CountNonFoldedInHand() <= 1)
-                {
-                    ResolveSingleSurvivorWin();
-                }
+                return DirectStatus("Você sairá da mesa assim que esta mão terminar.");
             }
 
+            LeaveSeatAfterCurrentHand(seat, "Saiu da mesa (Fold)");
             return new PokerCommandResult(true);
         }
 
         RemoveSeat(seat);
         return new PokerCommandResult(true);
+    }
+
+    /// <summary>
+    /// Keeps a seat that already put chips in the pot until the hand ends so its contribution is never lost
+    /// from the side-pot layers; it folds immediately when still able to act.
+    /// </summary>
+    private void LeaveSeatAfterCurrentHand(Player seat, string foldLabel)
+    {
+        seat.LeaveAfterHand = true;
+        seat.IsReadyForNextRound = true;
+        if (seat.HasFolded || seat.IsAllIn)
+        {
+            seat.LastActionLabel = "Sai ao fim da mão";
+            return;
+        }
+
+        if (_turnSeat == seat.SeatIndex)
+        {
+            ApplyAction(seat, PokerAction.Fold, 0, foldLabel);
+            return;
+        }
+
+        seat.HasFolded = true;
+        seat.ActedThisStreet = true;
+        seat.LastActionLabel = foldLabel;
+        if (CountNonFoldedInHand() <= 1)
+        {
+            ResolveSingleSurvivorWin();
+        }
+        else if (IsBettingStreet() && _turnSeat >= 0 && IsBettingRoundComplete())
+        {
+            AdvanceTurnOrStreet();
+        }
     }
 
     private PokerCommandResult AddBot(long requestedBuyIn)
@@ -623,24 +649,17 @@ public sealed class PokerTableEngine : ITableGameEngine
         }
 
         var seat = _seats[seatIndex];
-        if (IsBettingStreet() && seat.ParticipatedInCurrentHand && !seat.HasFolded && !seat.IsAllIn)
+        if (IsBettingStreet() && seat.ParticipatedInCurrentHand)
         {
-            seat.LeaveAfterHand = true;
-            seat.HasFolded = true;
-            seat.LastActionLabel = "Bot removido (Fold)";
-            if (CountNonFoldedInHand() <= 1)
+            if (!seat.LeaveAfterHand)
             {
-                ResolveSingleSurvivorWin();
-            }
-            else if (_turnSeat == seatIndex)
-            {
-                AdvanceTurnOrStreet();
+                LeaveSeatAfterCurrentHand(seat, "Bot removido (Fold)");
             }
 
             return new PokerCommandResult(true);
         }
 
-        seat.Reset();
+        RemoveSeat(seat);
         return new PokerCommandResult(true);
     }
 
@@ -670,6 +689,20 @@ public sealed class PokerTableEngine : ITableGameEngine
 
         var action = (PokerAction)command.ActionType;
         var toCall = Math.Max(0, _highestBet - seat.CurrentBet);
+        var stackLimit = seat.CurrentBet + seat.Stack;
+
+        // A raise to the whole stack is an all-in (also when it is smaller than a full min-raise),
+        // and an all-in that cannot exceed the current bet is just a (possibly partial) call.
+        if (action is PokerAction.Bet or PokerAction.Raise && command.TargetAmount >= stackLimit)
+        {
+            action = PokerAction.AllIn;
+        }
+
+        if (action == PokerAction.AllIn && stackLimit <= _highestBet)
+        {
+            action = toCall > 0 ? PokerAction.Call : PokerAction.Check;
+        }
+
         if (action == PokerAction.Check && toCall > 0)
         {
             return DirectStatus("Não é possível passar: há uma aposta a pagar.");
@@ -819,6 +852,7 @@ public sealed class PokerTableEngine : ITableGameEngine
         }
 
         ShuffleDeckWithCommitment();
+        _previousDealerSeat = _dealerSeat;
         AssignDealerAndBlinds();
         _street = PokerStreet.ShufflingAndDealing;
         _phaseTimer = ShufflePhaseSeconds;
@@ -827,6 +861,19 @@ public sealed class PokerTableEngine : ITableGameEngine
 
     private void StartPreflopAfterShuffle()
     {
+        // Players may stand up or time out during the shuffle animation.
+        if (CountNonFoldedInHand() < 2)
+        {
+            AbortHandBeforeDeal();
+            return;
+        }
+
+        if (!IsActiveHandSeat(_dealerSeat) || !IsActiveHandSeat(_smallBlindSeat) || !IsActiveHandSeat(_bigBlindSeat))
+        {
+            _dealerSeat = _previousDealerSeat;
+            AssignDealerAndBlinds();
+        }
+
         PostForcedBet(_seats[_smallBlindSeat], _smallBlind, "SB");
         PostForcedBet(_seats[_bigBlindSeat], _bigBlind, "BB");
         _highestBet = Math.Max(_seats[_smallBlindSeat].CurrentBet, _seats[_bigBlindSeat].CurrentBet);
@@ -900,6 +947,32 @@ public sealed class PokerTableEngine : ITableGameEngine
 
         _serverSalt = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         _deckCommitmentHash = ComputeDeckHash(_deck, _serverSalt);
+    }
+
+    private bool IsActiveHandSeat(int seatIndex) =>
+        seatIndex >= 0 && seatIndex < MaxSeats
+        && _seats[seatIndex].Occupied
+        && _seats[seatIndex].ParticipatedInCurrentHand
+        && !_seats[seatIndex].HasFolded;
+
+    private void AbortHandBeforeDeal()
+    {
+        foreach (var seat in _seats)
+        {
+            seat.ParticipatedInCurrentHand = false;
+            seat.HasFolded = false;
+            seat.WaitingForNextHand = false;
+            seat.HoleCards.Clear();
+        }
+
+        _street = PokerStreet.WaitingForPlayers;
+        _dealerSeat = _previousDealerSeat;
+        _deck.Clear();
+        _dealtDeckIndices.Clear();
+        _handId = string.Empty;
+        _deckCommitmentHash = string.Empty;
+        _dealerMessage = "Aguarde outro player entrar...";
+        BeginHandIfReady();
     }
 
     private void AssignDealerAndBlinds()
@@ -1159,6 +1232,12 @@ public sealed class PokerTableEngine : ITableGameEngine
             var eligible = contenders
                 .Where(seat => seat.TotalHandContribution >= cap && evaluations.ContainsKey(seat.SeatIndex))
                 .ToArray();
+            if (eligible.Length == 0 && layerAmount > 0 && contenders.Length > 0)
+            {
+                // Dead money above every live contribution (e.g. a folded over-bettor) must still be awarded.
+                var deepest = contenders.Max(seat => seat.TotalHandContribution);
+                eligible = contenders.Where(seat => seat.TotalHandContribution == deepest).ToArray();
+            }
             if (eligible.Length > 0 && layerAmount > 0)
             {
                 var bestScore = eligible.Max(seat => evaluations[seat.SeatIndex].Score);
@@ -1383,8 +1462,11 @@ public sealed class PokerTableEngine : ITableGameEngine
     }
 
     private bool AreAllHumansReadyForNextRound() =>
-        _seats.Where(seat => seat.Occupied && !seat.IsBot)
-            .All(seat => seat.IsReadyForNextRound);
+        _seats.Where(RequiresReadyConfirmation).All(seat => seat.IsReadyForNextRound);
+
+    /// <summary>Only connected humans that will play the next hand need to press "Avançar".</summary>
+    private static bool RequiresReadyConfirmation(Player seat) =>
+        seat.Occupied && !seat.IsBot && !seat.IsDisconnected && !seat.LeaveAfterHand;
 
     private bool IsBettingRoundComplete() =>
         _seats.Where(seat => seat.Occupied && seat.ParticipatedInCurrentHand && !seat.HasFolded && !seat.IsAllIn)
@@ -1597,8 +1679,8 @@ public sealed class PokerTableEngine : ITableGameEngine
             LocalDisconnectGraceRemaining = localSeat?.DisconnectGraceRemaining ?? 0,
             TurnSecondsRemaining = _turnSeat >= 0 ? _turnSecondsRemaining : 0,
             ShowdownSecondsRemaining = _showdownSecondsRemaining,
-            ReadyPlayersCount = _seats.Count(seat => seat.Occupied && !seat.IsBot && seat.IsReadyForNextRound),
-            TotalPlayersCount = CountOccupiedSeats(),
+            ReadyPlayersCount = _seats.Count(seat => RequiresReadyConfirmation(seat) && seat.IsReadyForNextRound),
+            TotalPlayersCount = _seats.Count(RequiresReadyConfirmation),
             SpectatorCount = _members.Values.Count(memberInfo => memberInfo.IsConnected && memberInfo.IsSpectator),
             LocalPlayerSeated = localSeat is not null,
             LocalSeatIndex = localSeatIndex,
@@ -1640,10 +1722,9 @@ public sealed class PokerTableEngine : ITableGameEngine
     {
         var showCards = _street == PokerStreet.Showdown
             && seat.ParticipatedInCurrentHand
-            && (seat.IsBot
-                || (seat.SeatIndex == localSeatIndex
-                    ? localCardsRevealed
-                    : !seat.HasFolded && !showdownWasUncontested));
+            && (seat.SeatIndex == localSeatIndex
+                ? localCardsRevealed
+                : !seat.HasFolded && !showdownWasUncontested);
         return new PokerSeatSnapshot
         {
             SeatIndex = seat.SeatIndex,
@@ -2004,10 +2085,9 @@ public sealed class PokerTableEngine : ITableGameEngine
             bool localCardsRevealed,
             bool showdownWasUncontested)
         {
-            var revealCards = IsBot
-                || (SeatIndex == localSeatIndex
-                    ? localCardsRevealed
-                    : !HasFolded && !showdownWasUncontested);
+            var revealCards = SeatIndex == localSeatIndex
+                ? localCardsRevealed
+                : !HasFolded && !showdownWasUncontested;
             return new PokerRoundPlayerStat
             {
                 SeatIndex = SeatIndex,

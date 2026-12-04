@@ -12,6 +12,9 @@ public sealed class TrucoTableEngine : ITableGameEngine
     private const long BaseAntePerPoint = 20;
     private const long DefaultBuyInAmount = 300;
     private const long StartingWallet = TableGameSupport.DefaultStarterCoins;
+    private const int MatchTargetScore = 12;
+    private const int TrickContinues = -2;
+    private const int TrickDraw = -1;
 
     // Official Paulista ordering (lowest -> highest): 4, 5, 6, 7, Q(12), J(11), K(13), A(14), 2, 3.
     private static readonly int[] TrucoRankOrder = [4, 5, 6, 7, 12, 11, 13, 14, 2, 3];
@@ -46,7 +49,10 @@ public sealed class TrucoTableEngine : ITableGameEngine
     private int _pendingTrucoResponseSeat = -1;
     private int _teamATrickWins;
     private int _teamBTrickWins;
-    private bool _firstTrickTied;
+    private readonly List<int> _trickResults = new(3); // winning team per vaza, -1 = empate
+    private int _teamAScore;
+    private int _teamBScore;
+    private bool _resetScoreOnNextHand;
     private long _potTotal;
     private float _phaseTimer;
     private float _turnSecondsRemaining;
@@ -288,8 +294,8 @@ public sealed class TrucoTableEngine : ITableGameEngine
             isBot: false,
             playerId: member.UserId.ToString("D"),
             displayName: member.DisplayName,
-            avatarId: TableGameSupport.SanitizeToken(command.AvatarId, string.Empty, 32),
-            victoryAnimId: TableGameSupport.SanitizeToken(command.VictoryAnimId, string.Empty, 32),
+            avatarId: TableGameSupport.SanitizeToken(command.AvatarId, "avatar_default", 48),
+            victoryAnimId: TableGameSupport.SanitizeToken(command.VictoryAnimId, "victory_cheers", 48),
             stack: buyIn,
             waitingForNextHand: _phase != RoundPhase.WaitingForPlayers);
 
@@ -307,20 +313,13 @@ public sealed class TrucoTableEngine : ITableGameEngine
         var seat = _seats[member.SeatIndex];
         var wasPlaying = IsActivePlayPhase() && seat.ParticipatedInCurrentHand;
         var team = seat.TeamIndex;
+        var seatIndex = seat.SeatIndex;
         member.Wallet = TableGameSupport.SafeAdd(member.Wallet, seat.Stack);
         member.SeatIndex = -1;
         seat.Clear();
 
         RecordWalletSettlements();
-        if (wasPlaying && !TeamHasParticipatingPlayer(team))
-        {
-            ResolveHandWin(1 - team, "Desistência na saída da mesa");
-        }
-        else if (CountOccupiedSeats() < 2)
-        {
-            ResetToWaiting("Aguardando Time A (assentos 1/3) e Time B (assentos 2/4)...");
-        }
-
+        HandleSeatLeft(seatIndex, team, wasPlaying, "Desistência na saída da mesa");
         return new PokerCommandResult(true);
     }
 
@@ -343,8 +342,8 @@ public sealed class TrucoTableEngine : ITableGameEngine
             isBot: true,
             playerId: "bot-" + _botCounter,
             displayName: "Bot Truco #" + _botCounter,
-            avatarId: string.Empty,
-            victoryAnimId: string.Empty,
+            avatarId: "bot_" + (_botCounter % 5),
+            victoryAnimId: "victory_cheers",
             stack: stack,
             waitingForNextHand: _phase != RoundPhase.WaitingForPlayers);
 
@@ -369,12 +368,9 @@ public sealed class TrucoTableEngine : ITableGameEngine
 
         var wasPlaying = IsActivePlayPhase() && seat.ParticipatedInCurrentHand;
         var team = seat.TeamIndex;
+        var seatIndex = seat.SeatIndex;
         seat.Clear();
-        if (wasPlaying && !TeamHasParticipatingPlayer(team))
-        {
-            ResolveHandWin(1 - team, "Bot removido");
-        }
-
+        HandleSeatLeft(seatIndex, team, wasPlaying, "Bot removido");
         return new PokerCommandResult(true);
     }
 
@@ -480,11 +476,25 @@ public sealed class TrucoTableEngine : ITableGameEngine
             return;
         }
 
-        var teamAEligible = _seats.Any(seat => seat.TeamIndex == 0 && seat.Occupied && seat.Stack >= BaseAntePerPoint && !seat.WaitingForNextHand);
-        var teamBEligible = _seats.Any(seat => seat.TeamIndex == 1 && seat.Occupied && seat.Stack >= BaseAntePerPoint && !seat.WaitingForNextHand);
-        if (!teamAEligible || !teamBEligible)
+        var teamACount = _seats.Count(seat => seat.TeamIndex == 0 && seat.Occupied && seat.Stack >= BaseAntePerPoint);
+        var teamBCount = _seats.Count(seat => seat.TeamIndex == 1 && seat.Occupied && seat.Stack >= BaseAntePerPoint);
+        if (teamACount == 0 || teamBCount == 0)
         {
             return;
+        }
+
+        if (teamACount != teamBCount)
+        {
+            // Truco is 1x1 or 2x2 only; a 2x1 table waits for the missing partner (or a bot).
+            _dealerMessage = "Times desequilibrados (" + teamACount + "x" + teamBCount + "). Aguarde mais um jogador ou adicione um bot.";
+            return;
+        }
+
+        if (_resetScoreOnNextHand)
+        {
+            _teamAScore = 0;
+            _teamBScore = 0;
+            _resetScoreOnNextHand = false;
         }
 
         _handCounter++;
@@ -503,7 +513,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
         _pendingTrucoResponseSeat = -1;
         _teamATrickWins = 0;
         _teamBTrickWins = 0;
-        _firstTrickTied = false;
+        _trickResults.Clear();
         _vira = null;
         _manilhaRank = 0;
         _winnerSummary = string.Empty;
@@ -520,7 +530,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
                 continue;
             }
 
-            seat.PrepareHand(seat.Stack < BaseAntePerPoint);
+            seat.PrepareHand(waiting: seat.Stack < BaseAntePerPoint);
         }
 
         _dealerSeat = FindNextParticipatingSeatAfter(_dealerSeat);
@@ -614,7 +624,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
         seat.LastActionLabel = ChallengeLabel(nextMultiplier) + "!";
         RecordReplayAction(seat, 4, nextMultiplier);
 
-        var defenderSeat = FindFirstParticipatingSeatOfTeam(1 - seat.TeamIndex);
+        var defenderSeat = FindNextParticipatingSeatOfTeamAfter(1 - seat.TeamIndex, seat.SeatIndex);
         _turnSeat = defenderSeat >= 0 ? defenderSeat : _turnSeat;
         PrepareTurn();
         return new PokerCommandResult(true);
@@ -704,8 +714,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
         _currentTrickPlays.Add(new PlayedTrickCard(seat.SeatIndex, seat.TeamIndex, card, GetCardPower(card, _manilhaRank)));
         RecordReplayAction(seat, 2, card.DeckIndex);
 
-        var expectedPlays = _seats.Count(candidate => candidate.Occupied && candidate.ParticipatedInCurrentHand);
-        if (_currentTrickPlays.Count < expectedPlays)
+        if (!IsTrickComplete())
         {
             _turnSeat = FindNextTrickPlayerAfter(seat.SeatIndex);
             PrepareTurn();
@@ -721,52 +730,39 @@ public sealed class TrucoTableEngine : ITableGameEngine
         var bestPower = _currentTrickPlays.Max(play => play.Power);
         var topPlays = _currentTrickPlays.Where(play => play.Power == bestPower).ToArray();
         var topTeams = topPlays.Select(play => play.TeamIndex).Distinct().ToArray();
-
-        if (topTeams.Length > 1)
+        var trickWinner = topTeams.Length == 1 ? topTeams[0] : -1;
+        if (trickWinner == 0)
         {
-            // Trick tied ("melou" / "cangou")
-            if (_trickNumber == 1)
-            {
-                _firstTrickTied = true;
-            }
-            else if (_trickNumber == 2 && (_teamATrickWins > 0 || _teamBTrickWins > 0))
-            {
-                var winnerTeam = _teamATrickWins > 0 ? 0 : 1;
-                ResolveHandWin(winnerTeam, "Empate na 2ª vaza — venceu quem levou a 1ª!");
-                return;
-            }
-            else if (_trickNumber >= 3)
-            {
-                var winnerTeam = _teamATrickWins > _teamBTrickWins ? 0
-                    : _teamBTrickWins > _teamATrickWins ? 1
-                    : (_dealerSeat >= 0 ? _seats[_dealerSeat].TeamIndex : 0);
-                ResolveHandWin(winnerTeam, "Mão empatada — mão do pé vence!");
-                return;
-            }
+            _teamATrickWins++;
         }
-        else
+        else if (trickWinner == 1)
         {
-            var trickWinningTeam = topTeams[0];
-            if (trickWinningTeam == 0)
-            {
-                _teamATrickWins++;
-            }
-            else
-            {
-                _teamBTrickWins++;
-            }
-
-            if (_firstTrickTied || _teamATrickWins >= 2 || _teamBTrickWins >= 2)
-            {
-                var winnerTeam = _teamATrickWins >= _teamBTrickWins ? 0 : 1;
-                ResolveHandWin(winnerTeam, "Vencedor na " + _trickNumber + "ª vaza!");
-                return;
-            }
+            _teamBTrickWins++;
         }
 
-        var nextLeader = topTeams.Length == 1
-            ? topPlays[0].SeatIndex
-            : FindNextParticipatingSeatAfter(_dealerSeat);
+        _trickResults.Add(trickWinner);
+        var handWinner = DecideHandWinner(_trickResults);
+        if (handWinner == TrickDraw)
+        {
+            ResolveHandDraw();
+            return;
+        }
+
+        if (handWinner >= 0)
+        {
+            var reason = trickWinner < 0
+                ? "Empate na " + _trickNumber + "ª vaza — vale quem fez a primeira"
+                : "Venceu a " + _trickNumber + "ª vaza";
+            ResolveHandWin(handWinner, reason);
+            return;
+        }
+
+        // The trick winner leads the next one; after a tie, whoever played the first top card leads.
+        var nextLeader = topPlays[0].SeatIndex;
+        if (!_seats[nextLeader].Occupied || !_seats[nextLeader].ParticipatedInCurrentHand)
+        {
+            nextLeader = FindNextParticipatingSeatAfter(nextLeader);
+        }
 
         _trickNumber++;
         _currentTrickPlays.Clear();
@@ -778,6 +774,84 @@ public sealed class TrucoTableEngine : ITableGameEngine
 
         _turnSeat = nextLeader;
         PrepareTurn();
+    }
+
+    /// <summary>
+    /// Truco Paulista: 2 vazas win; a tied 1st vaza is decided by the 2nd (or 3rd); a tie after a won 1st vaza
+    /// goes to whoever won the 1st; three ties = nobody wins. Returns team, <see cref="TrickDraw"/> or <see cref="TrickContinues"/>.
+    /// </summary>
+    public static int DecideHandWinner(IReadOnlyList<int> trickResults)
+    {
+        var teamAWins = trickResults.Count(result => result == 0);
+        var teamBWins = trickResults.Count(result => result == 1);
+        if (teamAWins >= 2)
+        {
+            return 0;
+        }
+
+        if (teamBWins >= 2)
+        {
+            return 1;
+        }
+
+        if (trickResults.Count == 2)
+        {
+            if (trickResults[0] == -1 && trickResults[1] != -1)
+            {
+                return trickResults[1];
+            }
+
+            if (trickResults[0] != -1 && trickResults[1] == -1)
+            {
+                return trickResults[0];
+            }
+
+            return TrickContinues;
+        }
+
+        if (trickResults.Count >= 3)
+        {
+            if (trickResults[2] != -1)
+            {
+                return trickResults[2];
+            }
+
+            return trickResults[0] != -1 ? trickResults[0] : TrickDraw;
+        }
+
+        return TrickContinues;
+    }
+
+    private void ResolveHandDraw()
+    {
+        _phase = RoundPhase.Showdown;
+        _turnSeat = -1;
+        _turnSecondsRemaining = 0;
+        _showdownSecondsRemaining = ShowdownSeconds;
+
+        foreach (var seat in _seats.Where(seat => seat.Occupied && seat.ParticipatedInCurrentHand))
+        {
+            seat.Stack += seat.TotalHandContribution;
+            seat.FinalHandDescription = "Mão empatada";
+            _lastRoundStats.Add(new PokerRoundPlayerStat
+            {
+                SeatIndex = seat.SeatIndex,
+                DisplayName = seat.DisplayName,
+                IsBot = seat.IsBot,
+                IsReadyForNextRound = seat.IsBot,
+                TotalBet = seat.TotalHandContribution,
+                NetDelta = seat.Stack - seat.HandStartStack,
+                FinalStack = seat.Stack,
+                StatusLabel = "Empate",
+                HandDescription = seat.FinalHandDescription,
+                RevealedCards = seat.HoleCards.ToArray()
+            });
+        }
+
+        _potTotal = 0;
+        _winnerSummary = "Três vazas empatadas — ninguém pontua, apostas devolvidas.";
+        _dealerMessage = _winnerSummary;
+        RecordWalletSettlements();
     }
 
     private void ResolveHandWin(int winningTeam, string reason)
@@ -802,7 +876,22 @@ public sealed class TrucoTableEngine : ITableGameEngine
         }
 
         var teamName = winningTeam == 0 ? "Time A" : "Time B";
-        _winnerSummary = teamName + " venceu (Vale " + _stakeMultiplier + ") — " + reason;
+        if (winningTeam == 0)
+        {
+            _teamAScore += _stakeMultiplier;
+        }
+        else
+        {
+            _teamBScore += _stakeMultiplier;
+        }
+
+        _winnerSummary = teamName + " venceu (Vale " + _stakeMultiplier + ") — " + reason
+            + " | Placar " + _teamAScore + " x " + _teamBScore;
+        if (_teamAScore >= MatchTargetScore || _teamBScore >= MatchTargetScore)
+        {
+            _winnerSummary += " — " + teamName + " fechou a partida!";
+            _resetScoreOnNextHand = true;
+        }
         _dealerMessage = _winnerSummary;
 
         foreach (var seat in _seats.Where(seat => seat.Occupied && seat.ParticipatedInCurrentHand))
@@ -864,57 +953,69 @@ public sealed class TrucoTableEngine : ITableGameEngine
         _phase = RoundPhase.WaitingForPlayers;
         _turnSeat = -1;
         _boardCards.Clear();
+        _currentTrickPlays.Clear();
         _lastRoundStats.Clear();
+        _dealerMessage = "Aguardando Time A e Time B para nova mão de Truco...";
         BeginHandIfReady();
         if (_phase == RoundPhase.WaitingForPlayers)
         {
-            ResetToWaiting("Aguardando Time A e Time B para nova mão de Truco...");
+            ResetToWaiting(_dealerMessage);
         }
     }
 
     private void ExecuteBotTurn(Seat bot)
     {
+        var powers = bot.HoleCards.Select(card => GetCardPower(card, _manilhaRank)).ToArray();
+        var manilhas = powers.Count(power => power >= 100);
+        var strongCards = powers.Count(power => power >= 8); // 2, 3 or manilha
+
         if (_phase == RoundPhase.TrucoChallenge)
         {
-            var hasStrongHand = bot.HoleCards.Any(card => GetCardPower(card, _manilhaRank) >= 7);
-            if (hasStrongHand)
+            if (manilhas >= 2 && _pendingTrucoTargetMultiplier < 12 && _lastTrucoTeam != bot.TeamIndex)
             {
-                HandleTrucoChallengeAction(bot, 2);
-            }
-            else
-            {
-                HandleTrucoChallengeAction(bot, 0);
+                var raised = HandleTrucoChallengeAction(bot, 4);
+                if (raised.StateChanged)
+                {
+                    return;
+                }
             }
 
+            var accept = manilhas >= 1 || (strongCards >= 2 && _pendingTrucoTargetMultiplier <= 3);
+            HandleTrucoChallengeAction(bot, accept ? 2 : 0);
             return;
         }
 
-        // Bot raises Truco occasionally with a Manilha or strong 2/3.
-        if (_stakeMultiplier == 1
-            && _lastTrucoTeam != bot.TeamIndex
-            && bot.HoleCards.Any(card => GetCardPower(card, _manilhaRank) >= 100))
+        if (_stakeMultiplier == 1 && _lastTrucoTeam != bot.TeamIndex && manilhas >= 1 && strongCards >= 2)
         {
-            var result = TryRaiseTruco(bot);
-            if (result.StateChanged)
+            if (TryRaiseTruco(bot).StateChanged)
             {
                 return;
             }
         }
 
-        // Play the best card if behind or first, else lowest winning card.
-        var bestIndex = 0;
-        var bestPower = -1;
-        for (var i = 0; i < bot.HoleCards.Count; i++)
+        var order = Enumerable.Range(0, bot.HoleCards.Count).OrderBy(index => powers[index]).ToArray();
+        int chosen;
+        if (_currentTrickPlays.Count == 0)
         {
-            var power = GetCardPower(bot.HoleCards[i], _manilhaRank);
-            if (power > bestPower)
+            // Leading: open with the strongest card that is not a manilha (keep manilhas for later).
+            var nonManilha = order.Where(index => powers[index] < 100).ToArray();
+            chosen = nonManilha.Length > 0 ? nonManilha[^1] : order[0];
+        }
+        else
+        {
+            var best = _currentTrickPlays.OrderByDescending(play => play.Power).First();
+            if (best.TeamIndex == bot.TeamIndex)
             {
-                bestPower = power;
-                bestIndex = i;
+                chosen = order[0]; // partner is winning: discard the weakest card
+            }
+            else
+            {
+                var beating = order.Where(index => powers[index] > best.Power).ToArray();
+                chosen = beating.Length > 0 ? beating[0] : order[0];
             }
         }
 
-        PlayCard(bot, bestIndex);
+        PlayCard(bot, chosen);
     }
 
     private void AutoActOnTimeout(Seat seat, string label)
@@ -941,11 +1042,55 @@ public sealed class TrucoTableEngine : ITableGameEngine
             owner.SeatIndex = -1;
         }
 
+        var seatIndex = seat.SeatIndex;
         seat.Clear();
         RecordWalletSettlements();
-        if (wasPlaying && !TeamHasParticipatingPlayer(team))
+        HandleSeatLeft(seatIndex, team, wasPlaying, "Desconexão na mão");
+    }
+
+    /// <summary>Keeps the hand playable after a seat empties mid-hand (no stuck turn, no orphan challenge).</summary>
+    private void HandleSeatLeft(int seatIndex, int team, bool wasPlaying, string reason)
+    {
+        if (!wasPlaying)
         {
-            ResolveHandWin(1 - team, "Desconexão na mão");
+            if (_phase != RoundPhase.Showdown && CountOccupiedSeats() < 2)
+            {
+                ResetToWaiting("Aguardando Time A (assentos 1/3) e Time B (assentos 2/4)...");
+            }
+
+            return;
+        }
+
+        if (!TeamHasParticipatingPlayer(team))
+        {
+            ResolveHandWin(1 - team, reason);
+            return;
+        }
+
+        if (_phase == RoundPhase.TrucoChallenge)
+        {
+            if (_pendingTrucoResponseSeat == seatIndex)
+            {
+                _pendingTrucoResponseSeat = FindNextTrickPlayerAfter(seatIndex);
+            }
+
+            if (_turnSeat == seatIndex)
+            {
+                _turnSeat = FindNextParticipatingSeatOfTeamAfter(team, seatIndex);
+                PrepareTurn();
+            }
+
+            return;
+        }
+
+        if (IsTrickComplete())
+        {
+            ResolveCompletedTrick();
+        }
+        else if (_turnSeat == seatIndex)
+        {
+            _turnSeat = FindNextTrickPlayerAfter(seatIndex);
+            PrepareTurn();
         }
     }
 
@@ -1013,8 +1158,28 @@ public sealed class TrucoTableEngine : ITableGameEngine
         return -1;
     }
 
-    private int FindFirstParticipatingSeatOfTeam(int teamIndex) =>
-        Array.FindIndex(_seats, seat => seat.Occupied && seat.ParticipatedInCurrentHand && seat.TeamIndex == teamIndex);
+    private int FindNextParticipatingSeatOfTeamAfter(int teamIndex, int afterSeat)
+    {
+        for (var offset = 1; offset <= MaxSeats; offset++)
+        {
+            var index = ((afterSeat < 0 ? -1 : afterSeat) + offset + MaxSeats) % MaxSeats;
+            var seat = _seats[index];
+            if (seat.Occupied && seat.ParticipatedInCurrentHand && seat.TeamIndex == teamIndex)
+            {
+                return index;
+            }
+        }
+
+        return -1;
+    }
+
+    private bool IsTrickComplete()
+    {
+        var playedSeats = _currentTrickPlays.Select(play => play.SeatIndex).ToHashSet();
+        return _currentTrickPlays.Count > 0
+            && _seats.Where(seat => seat.Occupied && seat.ParticipatedInCurrentHand)
+                .All(seat => playedSeats.Contains(seat.SeatIndex));
+    }
 
     private List<int> GetClockwiseParticipatingSeatsAfter(int originSeat)
     {
@@ -1047,6 +1212,28 @@ public sealed class TrucoTableEngine : ITableGameEngine
         _phase = RoundPhase.WaitingForPlayers;
         _turnSeat = -1;
         _potTotal = 0;
+        _boardCards.Clear();
+        _currentTrickPlays.Clear();
+        _lastRoundStats.Clear();
+        _winnerSummary = string.Empty;
+        _stakeMultiplier = 1;
+        _manilhaRank = 0;
+        _vira = null;
+        if (CountOccupiedSeats() < 2)
+        {
+            _teamAScore = 0;
+            _teamBScore = 0;
+        }
+
+        foreach (var seat in _seats.Where(seat => seat.Occupied))
+        {
+            seat.HoleCards.Clear();
+            seat.CurrentBet = 0;
+            seat.TotalHandContribution = 0;
+            seat.ParticipatedInCurrentHand = false;
+            seat.IsWinner = false;
+        }
+
         _turnSecondsRemaining = 0;
         _showdownSecondsRemaining = 0;
         _dealerMessage = message;
@@ -1098,8 +1285,6 @@ public sealed class TrucoTableEngine : ITableGameEngine
                 CurrentBet = seat.CurrentBet,
                 TotalHandContribution = seat.TotalHandContribution,
                 IsDealer = i == _dealerSeat,
-                IsSmallBlind = seat.TeamIndex == 0,
-                IsBigBlind = seat.TeamIndex == 1,
                 IsActiveTurn = IsActivePlayPhase() && _turnSeat == i,
                 IsWinner = seat.IsWinner,
                 WaitingForNextHand = seat.WaitingForNextHand,
@@ -1130,7 +1315,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
             SmallBlind = BaseAntePerPoint,
             BigBlind = BaseAntePerPoint * _stakeMultiplier,
             DefaultBuyIn = DefaultBuyInAmount,
-            CenterBoardSlotCount = 5,
+            CenterBoardSlotCount = Math.Max(1, _boardCards.Count),
             PotTotal = _potTotal,
             CurrentHighestBet = _stakeMultiplier,
             CallAmountNeeded = _phase == RoundPhase.TrucoChallenge ? _pendingTrucoTargetMultiplier : 0,
@@ -1145,17 +1330,17 @@ public sealed class TrucoTableEngine : ITableGameEngine
             LocalDisconnectGraceRemaining = localSeat?.DisconnectGraceRemaining ?? 0,
             TurnSecondsRemaining = _turnSeat >= 0 ? _turnSecondsRemaining : 0,
             ShowdownSecondsRemaining = _showdownSecondsRemaining,
-            ReadyPlayersCount = _seats.Count(seat => seat.Occupied && !seat.IsBot && seat.IsReadyForNextRound),
-            TotalPlayersCount = _seats.Count(seat => seat.Occupied && !seat.IsBot),
+            ReadyPlayersCount = _seats.Count(seat => seat.Occupied && !seat.IsBot && !seat.IsDisconnected && seat.IsReadyForNextRound),
+            TotalPlayersCount = _seats.Count(seat => seat.Occupied && !seat.IsBot && !seat.IsDisconnected),
             SpectatorCount = _members.Values.Count(candidate => candidate.IsConnected && candidate.IsSpectator),
             LocalPlayerSeated = localSeatIndex >= 0,
             LocalSeatIndex = localSeatIndex,
-            LocalWalletBalance = member?.Wallet ?? StartingWallet,
+            LocalWalletBalance = member?.Wallet ?? 0,
             Street = (int)_phase,
             DealerSeat = _dealerSeat,
             TurnSeat = _turnSeat,
             DealerMessage = _manilhaRank > 0 && IsActivePlayPhase()
-                ? _dealerMessage + " | Manilha: " + TableGameSupport.RankLabel(_manilhaRank) + " | Placar " + _teamATrickWins + "x" + _teamBTrickWins
+                ? _dealerMessage + " | Manilha: " + TableGameSupport.RankLabel(_manilhaRank)
                 : _dealerMessage,
             WinnerSummary = _winnerSummary,
             DeckCommitmentHash = _deckCommitmentHash,
@@ -1178,7 +1363,14 @@ public sealed class TrucoTableEngine : ITableGameEngine
                     RevealedCards = stat.RevealedCards
                 }).ToArray()
                 : [],
-            CommunityCards = _boardCards.ToArray()
+            CommunityCards = _boardCards.ToArray(),
+            CommunityCardSeats = BuildBoardCardSeats(),
+            TeamAScore = _teamAScore,
+            TeamBScore = _teamBScore,
+            TeamATricks = _teamATrickWins,
+            TeamBTricks = _teamBTrickWins,
+            ManilhaRank = _manilhaRank,
+            MatchTargetScore = MatchTargetScore
         };
 
         return new PokerServerMessage
@@ -1189,6 +1381,18 @@ public sealed class TrucoTableEngine : ITableGameEngine
                 ? localSeat.HoleCards.ToArray()
                 : []
         };
+    }
+
+    /// <summary>Seat that played each board card ([0] is the Vira → -1) so clients can place cards in front of players.</summary>
+    private int[] BuildBoardCardSeats()
+    {
+        var seats = new int[_boardCards.Count];
+        for (var i = 0; i < seats.Length; i++)
+        {
+            seats[i] = i == 0 || i - 1 >= _currentTrickPlays.Count ? -1 : _currentTrickPlays[i - 1].SeatIndex;
+        }
+
+        return seats;
     }
 
     public static int NextManilhaRank(int viraRank)

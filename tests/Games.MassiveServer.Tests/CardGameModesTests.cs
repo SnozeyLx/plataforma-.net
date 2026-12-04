@@ -337,6 +337,167 @@ public sealed class CardGameModesTests
         Assert.AreEqual("Sequência", wheelShortDeck.DisplayName);
     }
 
+    [TestMethod]
+    public void Truco_TieRulesFollowPaulistaConvention()
+    {
+        const int A = 0, B = 1, Tie = -1, Continue = -2, Draw = -1;
+        Assert.AreEqual(Continue, TrucoTableEngine.DecideHandWinner([A]));
+        Assert.AreEqual(A, TrucoTableEngine.DecideHandWinner([A, A]));
+        Assert.AreEqual(Continue, TrucoTableEngine.DecideHandWinner([A, B]));
+        Assert.AreEqual(B, TrucoTableEngine.DecideHandWinner([A, B, B]));
+        Assert.AreEqual(A, TrucoTableEngine.DecideHandWinner([A, Tie]), "Tie after a won 1st vaza goes to its winner.");
+        Assert.AreEqual(B, TrucoTableEngine.DecideHandWinner([Tie, B]), "Tied 1st vaza is decided by the 2nd.");
+        Assert.AreEqual(Continue, TrucoTableEngine.DecideHandWinner([Tie, Tie]));
+        Assert.AreEqual(A, TrucoTableEngine.DecideHandWinner([Tie, Tie, A]));
+        Assert.AreEqual(B, TrucoTableEngine.DecideHandWinner([B, A, Tie]), "1x1 with tied 3rd vaza goes to the 1st vaza winner.");
+        Assert.AreEqual(Draw, TrucoTableEngine.DecideHandWinner([Tie, Tie, Tie]));
+    }
+
+    [TestMethod]
+    public void Truco_WaitsForBalancedTeamsBeforeDealing()
+    {
+        var engine = new TrucoTableEngine(Guid.NewGuid(), allowBots: true);
+        var p1 = Guid.NewGuid();
+        var p2 = Guid.NewGuid();
+        engine.AddMember(p1, "A1", isSpectator: false, startingCoins: 1200);
+        engine.AddMember(p2, "A2", isSpectator: false, startingCoins: 1200);
+        engine.HandleCommand(p1, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 300 });
+        engine.HandleCommand(p2, new PokerClientCommand { Type = "sit", SeatIndex = 2, BuyInAmount = 300 });
+        engine.HandleCommand(p1, new PokerClientCommand { Type = "addbot", BuyInAmount = 300 });
+
+        var unbalanced = ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!;
+        Assert.AreEqual(0, unbalanced.Street, "2x1 must not start.");
+        StringAssert.Contains(unbalanced.DealerMessage, "desequilibrados");
+
+        engine.HandleCommand(p1, new PokerClientCommand { Type = "addbot", BuyInAmount = 300 });
+        Assert.AreEqual(1, ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!.Street, "2x2 starts shuffling.");
+    }
+
+    [TestMethod]
+    public void Truco_StandingOnYourTurnPassesTheTurnInsteadOfFreezing()
+    {
+        var engine = new TrucoTableEngine(Guid.NewGuid(), allowBots: false);
+        var players = Enumerable.Range(0, 4).Select(_ => Guid.NewGuid()).ToArray();
+        foreach (var i in new[] { 0, 2, 1, 3 }) // the hand only starts once it is a real 2x2
+        {
+            engine.AddMember(players[i], "P" + i, isSpectator: false, startingCoins: 1200);
+            engine.HandleCommand(players[i], new PokerClientCommand { Type = "sit", SeatIndex = i, BuyInAmount = 300 });
+        }
+
+        engine.Tick(1.2f);
+        var snap = ReadMessage(engine.CreateSnapshotMessage(players[0])).Snapshot!;
+        var leaver = snap.TurnSeat;
+        Assert.IsGreaterThanOrEqualTo(0, leaver);
+
+        engine.HandleCommand(players[leaver], new PokerClientCommand { Type = "stand" });
+
+        var after = ReadMessage(engine.CreateSnapshotMessage(players[(leaver + 1) % 4])).Snapshot!;
+        Assert.AreEqual(2, after.Street, "Partner remains, so the hand continues.");
+        Assert.AreNotEqual(leaver, after.TurnSeat);
+        Assert.IsTrue(after.Seats[after.TurnSeat].Occupied);
+    }
+
+    [TestMethod]
+    public void Poker_ShortStackRaiseToWholeStackIsAcceptedAsAllIn()
+    {
+        var engine = new PokerTableEngine(Guid.NewGuid(), allowBots: false);
+        var shorty = Guid.NewGuid();
+        var deep = Guid.NewGuid();
+        engine.AddMember(shorty, "Short", isSpectator: false, startingCoins: 1200);
+        engine.AddMember(deep, "Deep", isSpectator: false, startingCoins: 1200);
+        engine.HandleCommand(shorty, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 30 });
+        engine.HandleCommand(deep, new PokerClientCommand { Type = "sit", SeatIndex = 1, BuyInAmount = 300 });
+        engine.Tick(1.4f);
+
+        var snap = ReadMessage(engine.CreateSnapshotMessage(shorty)).Snapshot!;
+        Assert.AreEqual(0, snap.TurnSeat, "Heads-up: dealer/SB acts first preflop.");
+        Assert.IsLessThan(snap.MinRaiseToAmount, snap.MaxBetToAmount, "Stack is below a full min-raise.");
+
+        var result = engine.HandleCommand(shorty, new PokerClientCommand
+        {
+            Type = "action",
+            HandId = snap.HandId,
+            SequenceNumber = 1,
+            ActionType = 4,
+            TargetAmount = snap.MaxBetToAmount
+        });
+
+        Assert.IsTrue(result.StateChanged);
+        Assert.IsTrue(ReadMessage(engine.CreateSnapshotMessage(shorty)).Snapshot!.Seats[0].IsAllIn);
+    }
+
+    [TestMethod]
+    public void Poker_StandingWhileAllInKeepsChipsInPlay()
+    {
+        var engine = new PokerTableEngine(Guid.NewGuid(), allowBots: false);
+        var p1 = Guid.NewGuid();
+        var p2 = Guid.NewGuid();
+        engine.AddMember(p1, "Alice", isSpectator: false, startingCoins: 1200);
+        engine.AddMember(p2, "Bob", isSpectator: false, startingCoins: 1200);
+        engine.HandleCommand(p1, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 300 });
+        engine.HandleCommand(p2, new PokerClientCommand { Type = "sit", SeatIndex = 1, BuyInAmount = 300 });
+        engine.Tick(1.4f);
+
+        var snap = ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!;
+        engine.HandleCommand(p1, new PokerClientCommand { Type = "action", HandId = snap.HandId, SequenceNumber = 1, ActionType = 5 });
+        snap = ReadMessage(engine.CreateSnapshotMessage(p2)).Snapshot!;
+        engine.HandleCommand(p2, new PokerClientCommand { Type = "action", HandId = snap.HandId, SequenceNumber = 1, ActionType = 2 });
+
+        // Alice leaves during the all-in run-out: her 300 must stay in the pot until showdown.
+        engine.HandleCommand(p1, new PokerClientCommand { Type = "stand" });
+        Assert.IsTrue(ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!.LocalPlayerSeated);
+
+        for (var i = 0; i < 6; i++)
+        {
+            engine.Tick(1.0f);
+        }
+
+        var showdown = ReadMessage(engine.CreateSnapshotMessage(p2)).Snapshot!;
+        Assert.AreEqual(6, showdown.Street);
+        Assert.AreEqual(600L, showdown.Seats.Where(seat => seat.Occupied).Sum(seat => seat.Stack));
+
+        engine.Tick(31f); // finish showdown: the leaver is removed with whatever she won
+        var aliceAfter = ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!;
+        var bobAfter = ReadMessage(engine.CreateSnapshotMessage(p2)).Snapshot!;
+        Assert.IsFalse(aliceAfter.LocalPlayerSeated);
+        var bobTable = bobAfter.Seats.Where(seat => seat.Occupied).Sum(seat => seat.Stack);
+        Assert.AreEqual(2400L, aliceAfter.LocalWalletBalance + bobAfter.LocalWalletBalance + bobTable);
+    }
+
+    [TestMethod]
+    public void Blackjack_ChosenBetIsUsedOnNextDeal()
+    {
+        var engine = new BlackjackTableEngine(Guid.NewGuid(), allowBots: false);
+        var player = Guid.NewGuid();
+        engine.AddMember(player, "Bettor", isSpectator: false, startingCoins: 1200);
+        engine.HandleCommand(player, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 300 });
+
+        var shuffling = ReadMessage(engine.CreateSnapshotMessage(player)).Snapshot!;
+        Assert.AreEqual(1, shuffling.Street);
+        Assert.IsTrue(engine.HandleCommand(player, new PokerClientCommand
+        {
+            Type = "action",
+            SequenceNumber = 1,
+            ActionType = 3,
+            TargetAmount = 100
+        }).StateChanged);
+
+        engine.Tick(1.1f);
+        var dealt = ReadMessage(engine.CreateSnapshotMessage(player)).Snapshot!;
+        Assert.AreEqual(100L, dealt.Seats[0].TotalHandContribution);
+    }
+
+    [TestMethod]
+    public void Blackjack_BotsNeverPlayAgainstTheHouseAlone()
+    {
+        var engine = new BlackjackTableEngine(Guid.NewGuid(), allowBots: true);
+        var player = Guid.NewGuid();
+        engine.AddMember(player, "Host", isSpectator: false, startingCoins: 1200);
+        engine.HandleCommand(player, new PokerClientCommand { Type = "addbot", BuyInAmount = 300 });
+
+        Assert.AreEqual(0, ReadMessage(engine.CreateSnapshotMessage(player)).Snapshot!.Street);
+    }
+
     private static PokerServerMessage ReadMessage(byte[] payload)
     {
         if (payload.Length > 0 && payload[0] == 1)

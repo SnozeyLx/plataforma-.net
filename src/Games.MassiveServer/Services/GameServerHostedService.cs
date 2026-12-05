@@ -37,6 +37,9 @@ public sealed class GameServerHostedService : BackgroundService
     private readonly NetDataWriter _v2PlaintextWriter = new();
     private readonly NetDataReader _decryptedReader = new();
     private readonly NetDataReader _wsReader = new();
+    /// <summary>How long a lobby table may stay without any connected player before the room is closed.</summary>
+    private const long EmptyLobbyRoomLifetimeMs = 3 * 60_000;
+
     private readonly Dictionary<Guid, MatchRoom> _rooms = [];
     private readonly List<PlayerSession> _pendingHandshakeSessions = [];
     private readonly Dictionary<WebSocketPeerChannel, PlayerSession> _wsSessions = [];
@@ -1439,17 +1442,15 @@ public sealed class GameServerHostedService : BackgroundService
                 entry.Value.IsLobbyMatch
                 && entry.Value.IsEmpty
                 && entry.Value.EmptySinceMs is long emptySinceMs
-                && nowMs - emptySinceMs >= 60_000)
+                && nowMs - emptySinceMs >= EmptyLobbyRoomLifetimeMs)
             .Select(entry => entry.Key)
             .ToArray())
         {
+            // Nobody has been connected to this table for a while: close the room itself too, so it never lingers
+            // in the room list even if a stale client keeps its lobby membership alive.
             if (_rooms.Remove(matchId, out var removedRoom) && removedRoom.LobbyId is Guid removedLobbyId)
             {
-                _lobbyService?.UpdateTableState(
-                    removedLobbyId,
-                    0,
-                    0,
-                    removedRoom.TableEngine?.AllowBots ?? true);
+                _lobbyService?.Close(removedLobbyId);
             }
         }
 

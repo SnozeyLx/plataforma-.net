@@ -28,6 +28,9 @@ public interface ICoopLobbyService
 
     bool Heartbeat(Guid lobbyId, Guid userId);
 
+    /// <summary>Closes the room right away (used when nobody has been connected to its table for a while).</summary>
+    bool Close(Guid lobbyId);
+
     /// <summary>Publishes the live table state (seated players, bots rule) reported by the game server.</summary>
     void UpdateTableState(Guid lobbyId, int seatedCount, int seatedHumanCount, bool allowBots);
 }

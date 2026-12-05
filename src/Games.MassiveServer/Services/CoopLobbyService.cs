@@ -10,7 +10,7 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
     public const int SpectatorCapacity = 18;
 
     private static readonly TimeSpan MemberLease = TimeSpan.FromSeconds(20);
-    private static readonly TimeSpan EmptyLobbyLifetime = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan EmptyLobbyLifetime = TimeSpan.FromMinutes(3);
     private const int PasswordIterationCount = 120_000;
     private const int PasswordSaltSize = 16;
     private const int PasswordHashSize = 32;
@@ -214,6 +214,14 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
             }
 
             return true;
+        }
+    }
+
+    public bool Close(Guid lobbyId)
+    {
+        lock (_sync)
+        {
+            return _lobbies.Remove(lobbyId);
         }
     }
 

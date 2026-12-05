@@ -226,7 +226,7 @@ public sealed class CoopLobbyServiceTests
     }
 
     [TestMethod]
-    public void EmptyRoom_ExpiresOneMinuteAfterLastMemberLeaseEnds()
+    public void EmptyRoom_ExpiresThreeMinutesAfterLastMemberLeaseEnds()
     {
         var timeProvider = new AdjustableTimeProvider(
             new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -240,9 +240,28 @@ public sealed class CoopLobbyServiceTests
         Assert.AreEqual(0, service.Get(lobby.LobbyId, hostId)?.PlayerCount);
         Assert.HasCount(1, service.List());
 
+        timeProvider.Advance(TimeSpan.FromMinutes(2));
+        Assert.HasCount(1, service.List());
+
         timeProvider.Advance(TimeSpan.FromMinutes(1));
         Assert.IsNull(service.Get(lobby.LobbyId, hostId));
         Assert.IsEmpty(service.List());
+    }
+
+    [TestMethod]
+    public void Close_RemovesRoomEvenWithMembersStillHeartbeating()
+    {
+        var service = CreateService(new AdjustableTimeProvider(
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+        var hostId = Guid.NewGuid();
+        var lobby = service.Create(hostId, "Host", "Mesa de Host").Lobby!;
+
+        Assert.IsTrue(service.Close(lobby.LobbyId));
+
+        Assert.IsFalse(service.Heartbeat(lobby.LobbyId, hostId));
+        Assert.IsEmpty(service.List());
+        Assert.IsFalse(service.Close(lobby.LobbyId));
+        Assert.AreEqual(CoopLobbyOperationStatus.Success, service.Create(hostId, "Host", "Outra mesa").Status);
     }
 
     [TestMethod]

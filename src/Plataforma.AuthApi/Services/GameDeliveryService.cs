@@ -37,6 +37,9 @@ public sealed class GameDeliveryService(
             join studio in database.Studios.AsNoTracking()
                 on game.StudioId equals studio.Id into studioGroup
             from studio in studioGroup.DefaultIfEmpty()
+            join progress in database.GamePlayerProgress.AsNoTracking()
+                on new { entitlement.UserId, entitlement.GameId } equals new { progress.UserId, progress.GameId } into progressGroup
+            from progress in progressGroup.DefaultIfEmpty()
             where entitlement.UserId == userId && game.Status == GameStatus.Published
             orderby entitlement.IsFavorite descending, game.Name
             select new
@@ -49,6 +52,9 @@ public sealed class GameDeliveryService(
                 entitlement.GrantedAtUtc,
                 entitlement.IsFavorite,
                 entitlement.LastLaunchedPlatform,
+                entitlement.LastLaunchedAtUtc,
+                ProgressLastPlayedAtUtc = progress != null ? progress.LastPlayedAtUtc : null,
+                TotalPlaytimeSeconds = progress != null ? progress.TotalPlaytimeSeconds : 0L,
                 StudioName = studio != null ? studio.Name : null,
                 StudioSlug = studio != null ? studio.Slug : null
             }).ToListAsync(cancellationToken);
@@ -71,8 +77,23 @@ public sealed class GameDeliveryService(
                 game.IconUrl,
                 game.LatestVersion,
                 game.StudioName,
-                game.StudioSlug);
+                game.StudioSlug,
+                LatestOf(game.LastLaunchedAtUtc, game.ProgressLastPlayedAtUtc),
+                game.TotalPlaytimeSeconds);
         }).ToArray();
+    }
+
+    /// <summary>Most recent of the last build request and the last trusted session, as UTC.</summary>
+    private static DateTimeOffset? LatestOf(DateTime? launchedAtUtc, DateTime? playedAtUtc)
+    {
+        var latest = (launchedAtUtc, playedAtUtc) switch
+        {
+            (null, null) => (DateTime?)null,
+            ({ } a, null) => a,
+            (null, { } b) => b,
+            ({ } a, { } b) => a > b ? a : b
+        };
+        return latest is null ? null : new DateTimeOffset(DateTime.SpecifyKind(latest.Value, DateTimeKind.Utc));
     }
 
     /// <inheritdoc />
@@ -141,7 +162,9 @@ public sealed class GameDeliveryService(
         await database.GameEntitlements
             .Where(entry => entry.UserId == userId && entry.GameId == game.Value.Id)
             .ExecuteUpdateAsync(
-                setters => setters.SetProperty(entry => entry.LastLaunchedPlatform, normalizedPlatform),
+                setters => setters
+                    .SetProperty(entry => entry.LastLaunchedPlatform, normalizedPlatform)
+                    .SetProperty(entry => entry.LastLaunchedAtUtc, timeProvider.GetUtcNow().UtcDateTime),
                 cancellationToken);
 
         if (isWebGl)

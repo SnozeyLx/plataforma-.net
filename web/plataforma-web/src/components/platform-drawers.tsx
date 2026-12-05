@@ -401,7 +401,7 @@ export function PlatformDrawers() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => openModal({ kind: "checkout" })}
+                  onClick={() => openModal({ kind: "checkout", step: "payment" })}
                   className="w-full rounded-xl bg-orange-500 py-3 text-sm font-extrabold text-slate-950 hover:bg-orange-400"
                 >
                   {cartTotalCents <= 0

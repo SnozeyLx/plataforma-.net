@@ -8,7 +8,16 @@ import { OnFireWordmark } from "@/components/onfire-wordmark";
 import { PlatformDrawers } from "@/components/platform-drawers";
 import { PlatformModals } from "@/components/platform-modals";
 import { usePlatform } from "@/components/platform-provider";
-import { resolveAvatarPath } from "@/lib/platform-api";
+import { apiFetch, resolveAvatarPath } from "@/lib/platform-api";
+import type { WalletSummary } from "@/lib/platform-types";
+import { formatBrl, WALLET_CHANGED_EVENT } from "@/lib/wallet";
+
+const TOAST_TONES = {
+  info: { box: "border-sky-500/40 bg-[#0F2236]", title: "text-sky-300", icon: "i", iconBox: "bg-sky-400/15 text-sky-300" },
+  success: { box: "border-emerald-500/40 bg-[#0E2420]", title: "text-emerald-300", icon: "✓", iconBox: "bg-emerald-400/15 text-emerald-300" },
+  warning: { box: "border-amber-500/40 bg-[#2A2110]", title: "text-amber-300", icon: "!", iconBox: "bg-amber-400/15 text-amber-300" },
+  error: { box: "border-rose-500/40 bg-[#2A1218]", title: "text-rose-300", icon: "✕", iconBox: "bg-rose-400/15 text-rose-300" },
+} as const;
 
 const PUBLIC_AUTH_ROUTES = [
   "/entrar",
@@ -47,6 +56,29 @@ export function PlatformShell({ children }: { children: ReactNode }) {
   const [searchInput, setSearchInput] = useState("");
   const [avatarMenuOpen, setAvatarMenuOpen] = useState(false);
   const [cookiesAccepted, setCookiesAccepted] = useState(true);
+  const [walletBalanceCents, setWalletBalanceCents] = useState<number | null>(null);
+
+  // Wallet balance chip in the topbar; reloads whenever any screen changes the wallet.
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    const load = () =>
+      apiFetch<WalletSummary>("/api/platform/wallet")
+        .then((summary) => {
+          if (active) setWalletBalanceCents(summary.balanceCents);
+        })
+        .catch(() => {
+          // The chip simply hides when the wallet is unavailable.
+        });
+    const initial = window.setTimeout(() => void load(), 0);
+    const onChanged = () => void load();
+    window.addEventListener(WALLET_CHANGED_EVENT, onChanged);
+    return () => {
+      active = false;
+      window.clearTimeout(initial);
+      window.removeEventListener(WALLET_CHANGED_EVENT, onChanged);
+    };
+  }, [user]);
 
   const isPublicRoute = isPublicAuthRoute(pathname);
   const requiresAuthRedirect = !isPublicRoute && !loadingAuth && !user;
@@ -158,12 +190,16 @@ export function PlatformShell({ children }: { children: ReactNode }) {
           <div className="flex items-center gap-2">
             {user && (
               <>
-                <Link
-                  href="/launcher"
-                  className="hidden rounded-xl border border-slate-700 bg-[#111827] px-3 py-2 text-xs font-bold text-slate-200 hover:border-orange-500 sm:inline-flex"
-                >
-                  Baixar Launcher
-                </Link>
+                {walletBalanceCents !== null && (
+                  <Link
+                    href="/carteira"
+                    title="Saldo da carteira"
+                    className="hidden items-center gap-1.5 rounded-xl border border-slate-800 bg-[#111827] px-3 py-2 text-xs font-bold text-slate-100 hover:border-amber-400 sm:inline-flex"
+                  >
+                    <span aria-hidden>🪙</span>
+                    <span className="font-mono-num">{formatBrl(walletBalanceCents)}</span>
+                  </Link>
+                )}
 
                 <button
                   type="button"
@@ -195,7 +231,7 @@ export function PlatformShell({ children }: { children: ReactNode }) {
 
                 <button
                   type="button"
-                  onClick={() => setActiveDrawer("cart")}
+                  onClick={() => openModal({ kind: "checkout" })}
                   title="Carrinho"
                   className="relative rounded-xl border border-slate-800 bg-[#111827] px-3 py-2 text-xs font-bold text-slate-200 hover:border-orange-500"
                 >
@@ -261,6 +297,15 @@ export function PlatformShell({ children }: { children: ReactNode }) {
                     >
                       Minha Biblioteca
                     </Link>
+                    {(user.isStudioMember || user.isAdmin) && (
+                      <Link
+                        href="/painel-produtora"
+                        onClick={() => setAvatarMenuOpen(false)}
+                        className="block rounded-lg px-3 py-2 font-semibold text-orange-300 hover:bg-slate-800"
+                      >
+                        Painel da Produtora
+                      </Link>
+                    )}
                     <Link
                       href="/loja?wishlist=1"
                       onClick={() => setAvatarMenuOpen(false)}
@@ -379,19 +424,30 @@ export function PlatformShell({ children }: { children: ReactNode }) {
 
       {/* BOTTOM NAVIGATION MOBILE */}
       {user && (
-        <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-slate-800 bg-[#0D1321]/95 py-2 text-center text-[11px] font-bold backdrop-blur-md md:hidden">
-          <Link href="/" className={pathname === "/" || pathname.startsWith("/loja") ? "text-sky-400" : "text-slate-400"}>
-            Loja
-          </Link>
-          <Link href="/biblioteca" className={pathname.startsWith("/biblioteca") ? "text-sky-400" : "text-slate-400"}>
-            Biblioteca
-          </Link>
-          <Link href="/chat" className={pathname.startsWith("/chat") ? "text-sky-400" : "text-slate-400"}>
-            Chat {unreadChatCount > 0 ? `(${unreadChatCount})` : ""}
-          </Link>
-          <Link href="/perfil" className={pathname.startsWith("/perfil") ? "text-sky-400" : "text-slate-400"}>
-            Perfil
-          </Link>
+        <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-slate-800 bg-[#0D1321]/95 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 text-center text-[10px] font-bold backdrop-blur-md md:hidden">
+          {[
+            { href: "/", icon: "⌂", label: "Loja", active: pathname === "/" || pathname.startsWith("/loja") || pathname.startsWith("/jogos") },
+            { href: "/biblioteca", icon: "▦", label: "Biblioteca", active: pathname.startsWith("/biblioteca") },
+            { href: "/chat", icon: "✉", label: "Chat", active: pathname.startsWith("/chat"), badge: unreadChatCount },
+            { href: "/carteira", icon: "🪙", label: "Carteira", active: pathname.startsWith("/carteira") },
+            { href: "/perfil", icon: "☺", label: "Perfil", active: pathname.startsWith("/perfil") },
+          ].map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              className={`relative flex flex-col items-center gap-0.5 ${item.active ? "text-orange-400" : "text-slate-400"}`}
+            >
+              <span className="text-base leading-none" aria-hidden>
+                {item.icon}
+              </span>
+              {item.label}
+              {!!item.badge && (
+                <span className="absolute right-[22%] top-[-4px] rounded-full bg-sky-400 px-1.5 text-[9px] font-extrabold text-slate-950">
+                  {item.badge}
+                </span>
+              )}
+            </Link>
+          ))}
         </nav>
       )}
 
@@ -428,32 +484,45 @@ export function PlatformShell({ children }: { children: ReactNode }) {
                   : "bottom-16 right-4 w-80 md:bottom-5 md:right-5"
           }`}
         >
-          {toasts.map((toast) => (
-            <div
-              key={toast.id}
-              className="rounded-xl border border-sky-500/40 bg-[#11293E] p-3 text-xs text-slate-100 shadow-2xl"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <b className="text-sky-300">{toast.title}</b>
-                <button
-                  type="button"
-                  onClick={() => dismissToast(toast.id)}
-                  className="text-slate-400 hover:text-white"
+          {toasts.map((toast) => {
+            const tone = TOAST_TONES[toast.tone ?? "info"];
+            return (
+              <div
+                key={toast.id}
+                role={toast.tone === "error" ? "alert" : "status"}
+                className={`flex gap-3 rounded-xl border p-3 text-xs text-slate-100 shadow-2xl ${tone.box}`}
+              >
+                <span
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-extrabold ${tone.iconBox}`}
+                  aria-hidden
                 >
-                  ✕
-                </button>
+                  {tone.icon}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <b className={tone.title}>{toast.title}</b>
+                    <button
+                      type="button"
+                      onClick={() => dismissToast(toast.id)}
+                      aria-label="Fechar aviso"
+                      className="text-slate-400 hover:text-white"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  {toast.body && <p className="mt-1 text-slate-300">{toast.body}</p>}
+                  {toast.actionHref && (
+                    <Link
+                      href={toast.actionHref}
+                      className="mt-2 inline-block font-bold text-orange-400 hover:underline"
+                    >
+                      {toast.actionLabel ?? "Abrir"} →
+                    </Link>
+                  )}
+                </div>
               </div>
-              {toast.body && <p className="mt-1 text-slate-200">{toast.body}</p>}
-              {toast.actionHref && (
-                <Link
-                  href={toast.actionHref}
-                  className="mt-2 inline-block font-bold text-orange-400 hover:underline"
-                >
-                  {toast.actionLabel ?? "Abrir"} →
-                </Link>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

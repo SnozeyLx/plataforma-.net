@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import {
   accessTokenCookie,
   clearAuthCookies,
+  forwardClientIpHeaders,
   isAuthTokensResponse,
   isSameOriginMutation,
   readJson,
@@ -72,13 +73,21 @@ async function proxyPlatformRequest(
   const isOptionalAuthPublicGet =
     method === "GET" &&
     ((path[0] === "store" && (path.length === 2 || path.length === 3)) ||
+      (path[0] === "store" &&
+        path.length === 4 &&
+        path[1] === "games" &&
+        (path[3] === "reviews" || path[3] === "comments")) ||
       (path[0] === "studios" && path.length === 2) ||
       (path[0] === "players" && path.length === 2));
   if (
     method === "GET" &&
     (isPublicLauncherInstallerRequest || isPublicLauncherUpdateRequest)
   ) {
-    const upstream = await requestPlatformApi(apiPath, { method });
+    const upstream = await requestPlatformApi(apiPath, {
+        method,
+        // Keep the player's IP so the API rate limit is per visitor, not shared by everyone behind the site.
+        headers: forwardClientIpHeaders(request.headers),
+      });
     return upstream ? forwardResponse(upstream) : upstreamUnavailable();
   }
 
@@ -89,7 +98,11 @@ async function proxyPlatformRequest(
 
   if (!accessToken && !refreshToken) {
     if (isOptionalAuthPublicGet) {
-      const upstream = await requestPlatformApi(apiPath, { method });
+      const upstream = await requestPlatformApi(apiPath, {
+        method,
+        // Keep the player's IP so the API rate limit is per visitor, not shared by everyone behind the site.
+        headers: forwardClientIpHeaders(request.headers),
+      });
       return upstream ? forwardResponse(upstream) : upstreamUnavailable();
     }
 

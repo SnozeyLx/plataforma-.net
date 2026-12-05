@@ -34,4 +34,9 @@ public sealed class GameEntitlement
     /// Gets or sets the last platform used to launch this game (e.g. webgl, windows, mobile).
     /// </summary>
     public string? LastLaunchedPlatform { get; set; }
+
+    /// <summary>
+    /// Gets or sets when the player last requested a build of this game (browser or PC) in UTC.
+    /// </summary>
+    public DateTime? LastLaunchedAtUtc { get; set; }
 }

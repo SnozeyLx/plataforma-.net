@@ -6,6 +6,7 @@ export interface CurrentUser {
   email: string;
   playerName?: string | null;
   isAdmin?: boolean;
+  isStudioMember?: boolean;
 }
 
 export interface PlayerProfile {
@@ -209,6 +210,51 @@ export interface GameLibraryItem {
   latestVersion: string | null;
   studioName: string | null;
   studioSlug: string | null;
+  lastPlayedAtUtc: string | null;
+  totalPlaytimeSeconds: number;
+}
+
+export interface GameReviewSummary {
+  totalReviews: number;
+  positiveReviews: number;
+  positivePercent: number;
+  label: string;
+}
+
+export interface GameReview {
+  reviewId: string;
+  playerName: string;
+  profileIconId: number;
+  isRecommended: boolean;
+  body: string;
+  playtimeSeconds: number;
+  createdAtUtc: string;
+  updatedAtUtc: string;
+  isOwn: boolean;
+}
+
+export interface GameReviewPage {
+  summary: GameReviewSummary;
+  canReview: boolean;
+  viewerReview: GameReview | null;
+  items: GameReview[];
+  nextCursor: string | null;
+}
+
+export interface GameComment {
+  commentId: string;
+  playerName: string;
+  profileIconId: number;
+  body: string;
+  authorOwnsGame: boolean;
+  createdAtUtc: string;
+  canDelete: boolean;
+}
+
+export interface GameCommentPage {
+  totalComments: number;
+  items: GameComment[];
+  nextCursor: string | null;
 }
 
 export interface PlatformAchievementItem {
@@ -491,4 +537,65 @@ export interface MarketItemPreview {
   priceCents: number;
   change7dPercent: number;
   ownedCount: number;
+}
+
+export interface StudioGameStats {
+  sales30Days: number;
+  salesTotal: number;
+  owners: number;
+  wishlists: number;
+}
+
+export interface StudioDashboardGame {
+  slug: string;
+  title: string;
+  iconUrl: string | null;
+  status: "Draft" | "Published" | "Archived";
+  priceCents: number;
+  discountPercent: number;
+  discountStartsAtUtc: string | null;
+  discountEndsAtUtc: string | null;
+  activeDiscountPercent: number;
+  effectivePriceCents: number;
+  latestVersion: string | null;
+  changelogJson: string | null;
+  stats: StudioGameStats;
+  reviews: GameReviewSummary;
+}
+
+export interface StudioMemberItem {
+  userId: string;
+  playerName: string;
+  role: "Owner" | "Editor";
+  addedAtUtc: string;
+}
+
+export interface StudioDashboardStudio {
+  studioId: string;
+  name: string;
+  slug: string;
+  role: "Owner" | "Editor" | "Admin";
+  canManageMembers: boolean;
+  games: StudioDashboardGame[];
+  members: StudioMemberItem[];
+}
+
+export interface StudioDashboard {
+  isAdmin: boolean;
+  studios: StudioDashboardStudio[];
+}
+
+export interface GamePriceChangeItem {
+  priceCents: number;
+  discountPercent: number;
+  discountStartsAtUtc: string | null;
+  discountEndsAtUtc: string | null;
+  changedBy: string;
+  changedAtUtc: string;
+}
+
+export interface PublishGameUpdateResult {
+  version: string;
+  changelogJson: string;
+  notifiedPlayers: number;
 }

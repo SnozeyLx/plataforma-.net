@@ -22,7 +22,8 @@ public sealed record CurrentUserResponse(
     Guid UserId,
     string Email,
     string? PlayerName = null,
-    bool IsAdmin = false);
+    bool IsAdmin = false,
+    bool IsStudioMember = false);
 
 /// <summary>
 /// Generic response returned after a password reset request.

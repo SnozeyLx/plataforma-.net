@@ -560,7 +560,16 @@ public sealed class WalletService(
         var games = await database.Games
             .AsNoTracking()
             .Where(game => slugs.Contains(game.Slug) && game.Status == GameStatus.Published)
-            .Select(game => new { game.Id, game.Slug, game.Name, game.PriceCents, game.DiscountPercent })
+            .Select(game => new
+            {
+                game.Id,
+                game.Slug,
+                game.Name,
+                game.PriceCents,
+                game.DiscountPercent,
+                game.DiscountStartsAtUtc,
+                game.DiscountEndsAtUtc
+            })
             .ToListAsync(cancellationToken);
         if (games.Count != slugs.Length)
         {
@@ -582,7 +591,10 @@ public sealed class WalletService(
             return ServiceResult<StoreCheckoutResultResponse>.Fail(ServiceResultStatus.Conflict, "Os jogos selecionados já estão na sua Biblioteca.");
         }
 
-        var totalCents = toBuy.Sum(game => StorePricing.GetEffectivePriceCents(game.PriceCents, game.DiscountPercent));
+        var priceNowUtc = timeProvider.GetUtcNow().UtcDateTime;
+        var totalCents = toBuy.Sum(game => StorePricing.GetEffectivePriceCents(
+            game.PriceCents,
+            StorePricing.GetActiveDiscountPercent(game.DiscountPercent, game.DiscountStartsAtUtc, game.DiscountEndsAtUtc, priceNowUtc)));
         var names = string.Join(", ", toBuy.Select(game => game.Name));
         var purchaseId = Guid.NewGuid();
         var nowUtc = timeProvider.GetUtcNow().UtcDateTime;

@@ -24,6 +24,26 @@ public static class StorePricing
     }
 
     /// <summary>
+    /// Gets the discount in effect at <paramref name="nowUtc"/>: the configured percent inside its window
+    /// (start inclusive, end exclusive; null bounds are open), otherwise zero.
+    /// </summary>
+    public static int GetActiveDiscountPercent(
+        int discountPercent,
+        DateTime? startsAtUtc,
+        DateTime? endsAtUtc,
+        DateTime nowUtc)
+    {
+        if (discountPercent <= 0
+            || (startsAtUtc.HasValue && nowUtc < startsAtUtc.Value)
+            || (endsAtUtc.HasValue && nowUtc >= endsAtUtc.Value))
+        {
+            return 0;
+        }
+
+        return Math.Clamp(discountPercent, 0, 100);
+    }
+
+    /// <summary>
     /// Gets the platform fee for a market sale, rounded half-up, in cents.
     /// </summary>
     public static int GetMarketFeeCents(int priceCents, int feePercent) =>

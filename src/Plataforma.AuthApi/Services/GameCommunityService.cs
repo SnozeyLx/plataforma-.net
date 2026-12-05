@@ -1,0 +1,474 @@
+using Microsoft.EntityFrameworkCore;
+using Plataforma.AuthApi.Contracts;
+using Plataforma.AuthApi.Services.Wallets;
+using Plataforma.Database;
+using Plataforma.Database.Entities;
+
+namespace Plataforma.AuthApi.Services;
+
+/// <summary>
+/// Reviews (recommendations by owners) and the public comment thread of a game's store page.
+/// </summary>
+public interface IGameCommunityService
+{
+    Task<ServiceResult<GameReviewPageResponse>> GetReviewsAsync(
+        Guid? viewerUserId,
+        string slug,
+        string? filter,
+        string? cursor,
+        int limit,
+        CancellationToken cancellationToken);
+
+    Task<ServiceResult<GameReviewResponse>> UpsertReviewAsync(
+        Guid userId,
+        string slug,
+        UpsertGameReviewRequest request,
+        CancellationToken cancellationToken);
+
+    Task<ServiceResult<bool>> DeleteReviewAsync(Guid userId, string slug, CancellationToken cancellationToken);
+
+    Task<ServiceResult<GameCommentPageResponse>> GetCommentsAsync(
+        Guid? viewerUserId,
+        bool viewerIsAdmin,
+        string slug,
+        string? cursor,
+        int limit,
+        CancellationToken cancellationToken);
+
+    Task<ServiceResult<GameCommentResponse>> CreateCommentAsync(
+        Guid userId,
+        string slug,
+        CreateGameCommentRequest request,
+        CancellationToken cancellationToken);
+
+    Task<ServiceResult<bool>> DeleteCommentAsync(
+        Guid userId,
+        bool isAdmin,
+        string slug,
+        Guid commentId,
+        CancellationToken cancellationToken);
+}
+
+/// <inheritdoc />
+public sealed class GameCommunityService(PlatformDbContext database, TimeProvider timeProvider) : IGameCommunityService
+{
+    public const int ReviewMinLength = 10;
+    public const int ReviewMaxLength = 4000;
+    public const int CommentMaxLength = 1000;
+    public static readonly TimeSpan CommentCooldown = TimeSpan.FromSeconds(20);
+    public const int CommentsPerDayLimit = 30;
+    private const int MaxPageSize = 50;
+
+    public async Task<ServiceResult<GameReviewPageResponse>> GetReviewsAsync(
+        Guid? viewerUserId,
+        string slug,
+        string? filter,
+        string? cursor,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        var gameId = await FindPublishedGameIdAsync(slug, cancellationToken);
+        if (gameId is null)
+        {
+            return ServiceResult<GameReviewPageResponse>.Fail(ServiceResultStatus.NotFound, "Jogo não encontrado.");
+        }
+
+        var visibleReviews =
+            from review in database.GameReviews.AsNoTracking()
+            join user in database.Users.AsNoTracking() on review.UserId equals user.Id
+            where review.GameId == gameId.Value && user.DeactivatedAtUtc == null
+            select review;
+
+        var counts = await visibleReviews
+            .GroupBy(review => review.IsRecommended)
+            .Select(group => new { Recommended = group.Key, Count = group.Count() })
+            .ToListAsync(cancellationToken);
+        var positive = counts.Where(c => c.Recommended).Sum(c => c.Count);
+        var total = counts.Sum(c => c.Count);
+
+        var filtered = filter?.Trim().ToLowerInvariant() switch
+        {
+            "positive" => visibleReviews.Where(review => review.IsRecommended),
+            "negative" => visibleReviews.Where(review => !review.IsRecommended),
+            _ => visibleReviews
+        };
+        if (viewerUserId.HasValue)
+        {
+            filtered = filtered.Where(review => review.UserId != viewerUserId.Value);
+        }
+
+        var offset = ParseOffset(cursor);
+        var pageSize = Math.Clamp(limit <= 0 ? 10 : limit, 1, MaxPageSize);
+        var page = await ProjectReviews(filtered
+                .OrderByDescending(review => review.UpdatedAtUtc)
+                .ThenBy(review => review.Id)
+                .Skip(offset)
+                .Take(pageSize + 1), gameId.Value)
+            .ToListAsync(cancellationToken);
+
+        GameReviewResponse? viewerReview = null;
+        var canReview = false;
+        if (viewerUserId.HasValue)
+        {
+            canReview = await database.GameEntitlements
+                .AnyAsync(e => e.UserId == viewerUserId.Value && e.GameId == gameId.Value, cancellationToken);
+            var own = await ProjectReviews(
+                    database.GameReviews.AsNoTracking()
+                        .Where(review => review.GameId == gameId.Value && review.UserId == viewerUserId.Value),
+                    gameId.Value)
+                .FirstOrDefaultAsync(cancellationToken);
+            viewerReview = own is null ? null : ToReviewResponse(own, isOwn: true);
+        }
+
+        var items = page.Take(pageSize).Select(row => ToReviewResponse(row, isOwn: false)).ToArray();
+        return ServiceResult<GameReviewPageResponse>.Ok(new GameReviewPageResponse(
+            BuildSummary(total, positive),
+            canReview,
+            viewerReview,
+            items,
+            page.Count > pageSize ? (offset + pageSize).ToString() : null));
+    }
+
+    public async Task<ServiceResult<GameReviewResponse>> UpsertReviewAsync(
+        Guid userId,
+        string slug,
+        UpsertGameReviewRequest request,
+        CancellationToken cancellationToken)
+    {
+        var gameId = await FindPublishedGameIdAsync(slug, cancellationToken);
+        if (gameId is null)
+        {
+            return ServiceResult<GameReviewResponse>.Fail(ServiceResultStatus.NotFound, "Jogo não encontrado.");
+        }
+
+        if (!await database.GameEntitlements.AnyAsync(e => e.UserId == userId && e.GameId == gameId.Value, cancellationToken))
+        {
+            return ServiceResult<GameReviewResponse>.Fail(
+                ServiceResultStatus.Forbidden,
+                "Só quem tem o jogo na biblioteca pode avaliá-lo.");
+        }
+
+        var body = NormalizeText(request.Body);
+        if (body.Length < ReviewMinLength || body.Length > ReviewMaxLength)
+        {
+            return ServiceResult<GameReviewResponse>.Fail(
+                ServiceResultStatus.ValidationFailed,
+                $"A avaliação precisa ter entre {ReviewMinLength} e {ReviewMaxLength} caracteres.");
+        }
+
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var review = await database.GameReviews
+            .FirstOrDefaultAsync(r => r.GameId == gameId.Value && r.UserId == userId, cancellationToken);
+        var created = review is null;
+        if (review is null)
+        {
+            review = new GameReview { GameId = gameId.Value, UserId = userId, CreatedAtUtc = now };
+            database.GameReviews.Add(review);
+        }
+
+        review.IsRecommended = request.IsRecommended;
+        review.Body = body;
+        review.UpdatedAtUtc = now;
+        try
+        {
+            await database.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException) when (created)
+        {
+            // A concurrent request created the review first (unique game+user); let the client retry as an edit.
+            return ServiceResult<GameReviewResponse>.Fail(ServiceResultStatus.Conflict, "Sua avaliação já foi registrada.");
+        }
+
+        var row = await ProjectReviews(
+                database.GameReviews.AsNoTracking().Where(r => r.Id == review.Id),
+                gameId.Value)
+            .FirstAsync(cancellationToken);
+        var response = ToReviewResponse(row, isOwn: true);
+        return created ? ServiceResult<GameReviewResponse>.Created(response) : ServiceResult<GameReviewResponse>.Ok(response);
+    }
+
+    public async Task<ServiceResult<bool>> DeleteReviewAsync(Guid userId, string slug, CancellationToken cancellationToken)
+    {
+        var gameId = await FindPublishedGameIdAsync(slug, cancellationToken);
+        if (gameId is null)
+        {
+            return ServiceResult<bool>.Fail(ServiceResultStatus.NotFound, "Jogo não encontrado.");
+        }
+
+        var deleted = await database.GameReviews
+            .Where(r => r.GameId == gameId.Value && r.UserId == userId)
+            .ExecuteDeleteAsync(cancellationToken);
+        return deleted > 0
+            ? ServiceResult<bool>.Ok(true)
+            : ServiceResult<bool>.Fail(ServiceResultStatus.NotFound, "Você ainda não avaliou este jogo.");
+    }
+
+    public async Task<ServiceResult<GameCommentPageResponse>> GetCommentsAsync(
+        Guid? viewerUserId,
+        bool viewerIsAdmin,
+        string slug,
+        string? cursor,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        var gameId = await FindPublishedGameIdAsync(slug, cancellationToken);
+        if (gameId is null)
+        {
+            return ServiceResult<GameCommentPageResponse>.Fail(ServiceResultStatus.NotFound, "Jogo não encontrado.");
+        }
+
+        var comments =
+            from comment in database.GameComments.AsNoTracking()
+            join user in database.Users.AsNoTracking() on comment.UserId equals user.Id
+            where comment.GameId == gameId.Value && user.DeactivatedAtUtc == null
+            select new { comment, user };
+
+        if (viewerUserId.HasValue)
+        {
+            // Hide the thread messages of players the viewer blocked (and of those who blocked the viewer).
+            var viewer = viewerUserId.Value;
+            comments = comments.Where(row => !database.UserBlocks.Any(block =>
+                (block.BlockerUserId == viewer && block.BlockedUserId == row.comment.UserId) ||
+                (block.BlockerUserId == row.comment.UserId && block.BlockedUserId == viewer)));
+        }
+
+        var total = await comments.CountAsync(cancellationToken);
+        var offset = ParseOffset(cursor);
+        var pageSize = Math.Clamp(limit <= 0 ? 20 : limit, 1, MaxPageSize);
+        var page = await comments
+            .OrderByDescending(row => row.comment.CreatedAtUtc)
+            .ThenBy(row => row.comment.Id)
+            .Skip(offset)
+            .Take(pageSize + 1)
+            .Select(row => new CommentRow(
+                row.comment.Id,
+                row.comment.UserId,
+                row.user.PlayerName,
+                row.user.ProfileIconId,
+                row.comment.Body,
+                row.comment.CreatedAtUtc,
+                database.GameEntitlements.Any(e => e.UserId == row.comment.UserId && e.GameId == gameId.Value)))
+            .ToListAsync(cancellationToken);
+
+        var items = page
+            .Take(pageSize)
+            .Select(row => ToCommentResponse(row, viewerUserId, viewerIsAdmin))
+            .ToArray();
+        return ServiceResult<GameCommentPageResponse>.Ok(new GameCommentPageResponse(
+            total,
+            items,
+            page.Count > pageSize ? (offset + pageSize).ToString() : null));
+    }
+
+    public async Task<ServiceResult<GameCommentResponse>> CreateCommentAsync(
+        Guid userId,
+        string slug,
+        CreateGameCommentRequest request,
+        CancellationToken cancellationToken)
+    {
+        var gameId = await FindPublishedGameIdAsync(slug, cancellationToken);
+        if (gameId is null)
+        {
+            return ServiceResult<GameCommentResponse>.Fail(ServiceResultStatus.NotFound, "Jogo não encontrado.");
+        }
+
+        var body = NormalizeText(request.Body);
+        if (body.Length == 0 || body.Length > CommentMaxLength)
+        {
+            return ServiceResult<GameCommentResponse>.Fail(
+                ServiceResultStatus.ValidationFailed,
+                $"O comentário precisa ter entre 1 e {CommentMaxLength} caracteres.");
+        }
+
+        var author = await database.Users.AsNoTracking()
+            .Where(user => user.Id == userId && user.DeactivatedAtUtc == null)
+            .Select(user => new { user.PlayerName, user.ProfileIconId })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (author is null)
+        {
+            return ServiceResult<GameCommentResponse>.Fail(ServiceResultStatus.Forbidden, "Conta indisponível.");
+        }
+
+        if (string.IsNullOrWhiteSpace(author.PlayerName))
+        {
+            return ServiceResult<GameCommentResponse>.Fail(
+                ServiceResultStatus.ValidationFailed,
+                "Defina seu nome de jogador antes de comentar.");
+        }
+
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var dayAgo = now.AddDays(-1);
+        var recent = await database.GameComments.AsNoTracking()
+            .Where(c => c.UserId == userId && c.CreatedAtUtc > dayAgo)
+            .Select(c => c.CreatedAtUtc)
+            .ToListAsync(cancellationToken);
+        if (recent.Count >= CommentsPerDayLimit)
+        {
+            return ServiceResult<GameCommentResponse>.Fail(
+                ServiceResultStatus.Conflict,
+                "Você atingiu o limite de comentários de hoje. Tente novamente amanhã.");
+        }
+
+        if (recent.Count > 0 && now - recent.Max() < CommentCooldown)
+        {
+            return ServiceResult<GameCommentResponse>.Fail(
+                ServiceResultStatus.Conflict,
+                "Aguarde alguns segundos antes de comentar de novo.");
+        }
+
+        var comment = new GameComment { GameId = gameId.Value, UserId = userId, Body = body, CreatedAtUtc = now };
+        database.GameComments.Add(comment);
+        await database.SaveChangesAsync(cancellationToken);
+
+        var ownsGame = await database.GameEntitlements
+            .AnyAsync(e => e.UserId == userId && e.GameId == gameId.Value, cancellationToken);
+        return ServiceResult<GameCommentResponse>.Created(ToCommentResponse(
+            new CommentRow(comment.Id, userId, author.PlayerName, author.ProfileIconId, body, now, ownsGame),
+            userId,
+            viewerIsAdmin: false));
+    }
+
+    public async Task<ServiceResult<bool>> DeleteCommentAsync(
+        Guid userId,
+        bool isAdmin,
+        string slug,
+        Guid commentId,
+        CancellationToken cancellationToken)
+    {
+        var gameId = await FindPublishedGameIdAsync(slug, cancellationToken);
+        if (gameId is null)
+        {
+            return ServiceResult<bool>.Fail(ServiceResultStatus.NotFound, "Jogo não encontrado.");
+        }
+
+        var comment = await database.GameComments
+            .FirstOrDefaultAsync(c => c.Id == commentId && c.GameId == gameId.Value, cancellationToken);
+        if (comment is null)
+        {
+            return ServiceResult<bool>.Fail(ServiceResultStatus.NotFound, "Comentário não encontrado.");
+        }
+
+        if (comment.UserId != userId && !isAdmin)
+        {
+            return ServiceResult<bool>.Fail(ServiceResultStatus.Forbidden, "Você só pode apagar seus próprios comentários.");
+        }
+
+        database.GameComments.Remove(comment);
+        await database.SaveChangesAsync(cancellationToken);
+        return ServiceResult<bool>.Ok(true);
+    }
+
+    /// <summary>Steam-like wording for the share of positive reviews.</summary>
+    public static GameReviewSummaryResponse BuildSummary(int total, int positive)
+    {
+        if (total == 0)
+        {
+            return new GameReviewSummaryResponse(0, 0, 0, "Sem avaliações");
+        }
+
+        var percent = (int)Math.Round(positive * 100.0 / total, MidpointRounding.AwayFromZero);
+        var label = percent switch
+        {
+            >= 95 when total >= 50 => "Extremamente positivas",
+            >= 80 when total >= 50 => "Muito positivas",
+            >= 80 => "Positivas",
+            >= 70 => "Majoritariamente positivas",
+            >= 40 => "Neutras",
+            >= 20 => "Majoritariamente negativas",
+            _ when total >= 50 => "Muito negativas",
+            _ => "Negativas"
+        };
+        return new GameReviewSummaryResponse(total, positive, percent, label);
+    }
+
+    private IQueryable<ReviewRow> ProjectReviews(IQueryable<GameReview> reviews, Guid gameId) =>
+        from review in reviews
+        join user in database.Users on review.UserId equals user.Id
+        select new ReviewRow(
+            review.Id,
+            user.PlayerName,
+            user.ProfileIconId,
+            review.IsRecommended,
+            review.Body,
+            database.GamePlayerProgress
+                .Where(p => p.UserId == review.UserId && p.GameId == gameId)
+                .Select(p => (long?)p.TotalPlaytimeSeconds)
+                .FirstOrDefault() ?? 0,
+            review.CreatedAtUtc,
+            review.UpdatedAtUtc);
+
+    private static GameReviewResponse ToReviewResponse(ReviewRow row, bool isOwn) =>
+        new(
+            row.Id,
+            row.PlayerName ?? "Jogador",
+            row.ProfileIconId,
+            row.IsRecommended,
+            row.Body,
+            row.PlaytimeSeconds,
+            AsUtc(row.CreatedAtUtc),
+            AsUtc(row.UpdatedAtUtc),
+            isOwn);
+
+    private static GameCommentResponse ToCommentResponse(CommentRow row, Guid? viewerUserId, bool viewerIsAdmin) =>
+        new(
+            row.Id,
+            row.PlayerName ?? "Jogador",
+            row.ProfileIconId,
+            row.Body,
+            row.AuthorOwnsGame,
+            AsUtc(row.CreatedAtUtc),
+            viewerIsAdmin || (viewerUserId.HasValue && viewerUserId.Value == row.UserId));
+
+    private async Task<Guid?> FindPublishedGameIdAsync(string slug, CancellationToken cancellationToken)
+    {
+        var normalized = slug.Trim();
+        return await database.Games.AsNoTracking()
+            .Where(game => game.Slug == normalized && game.Status == GameStatus.Published)
+            .Select(game => (Guid?)game.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    /// <summary>Trims, normalizes line breaks, drops control characters and collapses runs of blank lines.</summary>
+    private static string NormalizeText(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        var cleaned = new string(value
+            .Replace("\r\n", "\n")
+            .Where(ch => ch == '\n' || !char.IsControl(ch))
+            .ToArray());
+        while (cleaned.Contains("\n\n\n", StringComparison.Ordinal))
+        {
+            cleaned = cleaned.Replace("\n\n\n", "\n\n", StringComparison.Ordinal);
+        }
+
+        return cleaned.Trim();
+    }
+
+    private static int ParseOffset(string? cursor) =>
+        int.TryParse(cursor, out var offset) && offset > 0 ? Math.Min(offset, 10_000) : 0;
+
+    private static DateTimeOffset AsUtc(DateTime value) => new(DateTime.SpecifyKind(value, DateTimeKind.Utc));
+
+    private sealed record ReviewRow(
+        Guid Id,
+        string? PlayerName,
+        int ProfileIconId,
+        bool IsRecommended,
+        string Body,
+        long PlaytimeSeconds,
+        DateTime CreatedAtUtc,
+        DateTime UpdatedAtUtc);
+
+    private sealed record CommentRow(
+        Guid Id,
+        Guid UserId,
+        string? PlayerName,
+        int ProfileIconId,
+        string Body,
+        DateTime CreatedAtUtc,
+        bool AuthorOwnsGame);
+}

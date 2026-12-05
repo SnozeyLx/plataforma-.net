@@ -84,6 +84,26 @@ public sealed class PlatformDbContext(
     public DbSet<WishlistItem> WishlistItems => Set<WishlistItem>();
 
     /// <summary>
+    /// Gets player reviews (recommendations) of owned games.
+    /// </summary>
+    public DbSet<GameReview> GameReviews => Set<GameReview>();
+
+    /// <summary>
+    /// Gets public comments on game store pages.
+    /// </summary>
+    public DbSet<GameComment> GameComments => Set<GameComment>();
+
+    /// <summary>
+    /// Gets the players allowed to manage each studio's games.
+    /// </summary>
+    public DbSet<StudioMember> StudioMembers => Set<StudioMember>();
+
+    /// <summary>
+    /// Gets the audit trail of game price and promotion changes.
+    /// </summary>
+    public DbSet<GamePriceChange> GamePriceChanges => Set<GamePriceChange>();
+
+    /// <summary>
     /// Gets platform-wide milestone achievement definitions.
     /// </summary>
     public DbSet<PlatformAchievement> PlatformAchievements => Set<PlatformAchievement>();
@@ -319,6 +339,73 @@ public sealed class PlatformDbContext(
                 .HasForeignKey(item => item.GameId)
                 .OnDelete(DeleteBehavior.Cascade);
             entity.HasIndex(item => new { item.GameId, item.AddedAtUtc });
+        });
+
+        builder.Entity<StudioMember>(entity =>
+        {
+            entity.HasKey(member => new { member.StudioId, member.UserId });
+            entity.Property(member => member.Role)
+                .HasMaxLength(16)
+                .IsRequired();
+            entity.HasOne<Studio>()
+                .WithMany()
+                .HasForeignKey(member => member.StudioId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(member => member.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(member => member.UserId);
+        });
+
+        builder.Entity<GamePriceChange>(entity =>
+        {
+            entity.HasKey(change => change.Id);
+            entity.HasOne<Game>()
+                .WithMany()
+                .HasForeignKey(change => change.GameId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(change => change.ChangedByUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(change => new { change.GameId, change.ChangedAtUtc });
+        });
+
+        builder.Entity<GameReview>(entity =>
+        {
+            entity.HasKey(review => review.Id);
+            entity.Property(review => review.Body)
+                .HasMaxLength(4000)
+                .IsRequired();
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(review => review.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<Game>()
+                .WithMany()
+                .HasForeignKey(review => review.GameId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(review => new { review.GameId, review.UserId }).IsUnique();
+            entity.HasIndex(review => new { review.GameId, review.UpdatedAtUtc });
+        });
+
+        builder.Entity<GameComment>(entity =>
+        {
+            entity.HasKey(comment => comment.Id);
+            entity.Property(comment => comment.Body)
+                .HasMaxLength(1000)
+                .IsRequired();
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(comment => comment.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<Game>()
+                .WithMany()
+                .HasForeignKey(comment => comment.GameId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(comment => new { comment.GameId, comment.CreatedAtUtc });
+            entity.HasIndex(comment => new { comment.UserId, comment.CreatedAtUtc });
         });
 
         builder.Entity<GamePlayerProgress>(entity =>

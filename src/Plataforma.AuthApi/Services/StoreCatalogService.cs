@@ -68,6 +68,43 @@ public sealed class StoreCatalogService(
         return await BuildGameCardsAsync(games, viewerUserId, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<StoreGameCardResponse>> GetTopSellersAsync(
+        Guid? viewerUserId,
+        int days,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        var since = timeProvider.GetUtcNow().UtcDateTime.AddDays(-Math.Clamp(days, 1, 365));
+        var take = Math.Clamp(limit, 1, 20);
+
+        // Only real (paid) purchases count; free claims and sandbox grants would skew the ranking.
+        var ranking = await dbContext.GameEntitlements
+            .AsNoTracking()
+            .Where(entry => entry.GrantType == Wallets.WalletService.WalletPurchaseGrantType && entry.GrantedAtUtc >= since)
+            .GroupBy(entry => entry.GameId)
+            .Select(group => new { GameId = group.Key, Sales = group.Count() })
+            .OrderByDescending(row => row.Sales)
+            .Take(take * 2)
+            .ToListAsync(cancellationToken);
+        if (ranking.Count == 0)
+        {
+            return [];
+        }
+
+        var rankedIds = ranking.Select(row => row.GameId).ToArray();
+        var games = await dbContext.Games
+            .AsNoTracking()
+            .Where(game => rankedIds.Contains(game.Id) && game.Status == GameStatus.Published)
+            .ToListAsync(cancellationToken);
+        var order = ranking.Select((row, index) => (row.GameId, index)).ToDictionary(x => x.GameId, x => x.index);
+        var ordered = games
+            .OrderBy(game => order[game.Id])
+            .ThenBy(game => game.Name)
+            .Take(take)
+            .ToArray();
+        return await BuildGameCardsAsync(ordered, viewerUserId, cancellationToken);
+    }
+
     public async Task<StoreGameDetailResponse?> GetGameDetailAsync(
         Guid? viewerUserId,
         string slug,
@@ -144,7 +181,7 @@ public sealed class StoreCatalogService(
             game.Description,
             game.Category,
             game.PriceCents,
-            game.DiscountPercent,
+            ActiveDiscount(game.DiscountPercent, game.DiscountStartsAtUtc, game.DiscountEndsAtUtc),
             game.IconUrl,
             game.BannerUrl,
             game.TrailerUrl,
@@ -302,6 +339,8 @@ public sealed class StoreCatalogService(
                 game.IconUrl,
                 game.PriceCents,
                 game.DiscountPercent,
+                game.DiscountStartsAtUtc,
+                game.DiscountEndsAtUtc,
                 item.NotifyOnDiscount,
                 game.SupportsWebGl,
                 item.AddedAtUtc
@@ -313,7 +352,7 @@ public sealed class StoreCatalogService(
                 row.Tagline,
                 row.IconUrl,
                 row.PriceCents,
-                row.DiscountPercent,
+                ActiveDiscount(row.DiscountPercent, row.DiscountStartsAtUtc, row.DiscountEndsAtUtc),
                 row.NotifyOnDiscount,
                 row.SupportsWebGl,
                 AsUtcOffset(row.AddedAtUtc)))
@@ -644,7 +683,9 @@ public sealed class StoreCatalogService(
                 entry.Slug,
                 entry.Name,
                 entry.PriceCents,
-                entry.DiscountPercent
+                entry.DiscountPercent,
+                entry.DiscountStartsAtUtc,
+                entry.DiscountEndsAtUtc
             })
             .ToListAsync(cancellationToken);
 
@@ -671,7 +712,9 @@ public sealed class StoreCatalogService(
                 continue;
             }
 
-            totalCents += StorePricing.GetEffectivePriceCents(game.PriceCents, game.DiscountPercent);
+            totalCents += StorePricing.GetEffectivePriceCents(
+                game.PriceCents,
+                ActiveDiscount(game.DiscountPercent, game.DiscountStartsAtUtc, game.DiscountEndsAtUtc));
         }
 
         if (totalCents > 0)
@@ -816,7 +859,7 @@ public sealed class StoreCatalogService(
                 game.Tagline,
                 game.Category,
                 game.PriceCents,
-                game.DiscountPercent,
+                ActiveDiscount(game.DiscountPercent, game.DiscountStartsAtUtc, game.DiscountEndsAtUtc),
                 game.IconUrl,
                 game.BannerUrl,
                 game.SupportsWebGl,
@@ -845,6 +888,9 @@ public sealed class StoreCatalogService(
 
         return updated > 0;
     }
+
+    private int ActiveDiscount(int discountPercent, DateTime? startsAtUtc, DateTime? endsAtUtc) =>
+        StorePricing.GetActiveDiscountPercent(discountPercent, startsAtUtc, endsAtUtc, timeProvider.GetUtcNow().UtcDateTime);
 
     private static DateTimeOffset AsUtcOffset(DateTime value) =>
         new(DateTime.SpecifyKind(value, DateTimeKind.Utc));

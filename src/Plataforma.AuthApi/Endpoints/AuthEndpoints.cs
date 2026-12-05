@@ -476,7 +476,9 @@ public static class AuthEndpoints
     private static async Task<IResult> GetCurrentUser(
         ClaimsPrincipal principal,
         UserManager<ApplicationUser> userManager,
-        IOptions<PlatformAdminOptions> adminOptions)
+        IOptions<PlatformAdminOptions> adminOptions,
+        PlatformDbContext database,
+        CancellationToken cancellationToken)
     {
         var subject = principal.FindFirstValue(JwtRegisteredClaimNames.Sub);
         if (!Guid.TryParse(subject, out var userId))
@@ -491,11 +493,13 @@ public static class AuthEndpoints
             userId,
             adminOptions.Value,
             userManager);
+        var isStudioMember = await database.StudioMembers.AnyAsync(member => member.UserId == userId, cancellationToken);
         return Results.Ok(new CurrentUserResponse(
             userId,
             email ?? string.Empty,
             string.IsNullOrWhiteSpace(playerName) ? null : playerName,
-            isAdmin));
+            isAdmin,
+            isStudioMember));
     }
 
     private static async Task<IResult> ChangePasswordAsync(

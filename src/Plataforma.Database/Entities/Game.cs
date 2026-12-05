@@ -77,6 +77,16 @@ public sealed class Game
     public int DiscountPercent { get; set; }
 
     /// <summary>
+    /// Gets or sets when the discount starts in UTC; null means it is already active.
+    /// </summary>
+    public DateTime? DiscountStartsAtUtc { get; set; }
+
+    /// <summary>
+    /// Gets or sets when the discount ends in UTC; null means it has no end date.
+    /// </summary>
+    public DateTime? DiscountEndsAtUtc { get; set; }
+
+    /// <summary>
     /// Gets or sets the optional wide banner image URL.
     /// </summary>
     public string? BannerUrl { get; set; }

@@ -17,7 +17,9 @@ public sealed record GameLibraryItemResponse(
     string? IconUrl = null,
     string? LatestVersion = null,
     string? StudioName = null,
-    string? StudioSlug = null);
+    string? StudioSlug = null,
+    DateTimeOffset? LastPlayedAtUtc = null,
+    long TotalPlaytimeSeconds = 0);
 
 /// <summary>
 /// Contains a short-lived URL for an owned game's published build.

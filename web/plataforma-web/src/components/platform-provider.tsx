@@ -40,7 +40,7 @@ export type ModalState =
   | { kind: "sessions" }
   | { kind: "2fa-preview" }
   | { kind: "deactivate-account" }
-  | { kind: "checkout"; gameSlug?: string }
+  | { kind: "checkout"; gameSlug?: string; step?: "cart" | "payment" }
   | {
       kind: "sell-item";
       /** id: inventory copy id; priceCents: the item's current reference value. */
@@ -374,7 +374,9 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
         body: item.title,
         tone: "success",
       });
-      setActiveDrawer("cart");
+      // Opens the checkout drawer on the cart step (replaces the old cart drawer flow).
+      setActiveDrawer("none");
+      setModal({ kind: "checkout" });
     },
     [pushToast],
   );

@@ -15,6 +15,13 @@ public interface IStoreCatalogService
         bool featuredOnly,
         CancellationToken cancellationToken);
 
+    /// <summary>Published games with the most paid purchases in the last <paramref name="days"/> days.</summary>
+    Task<IReadOnlyList<StoreGameCardResponse>> GetTopSellersAsync(
+        Guid? viewerUserId,
+        int days,
+        int limit,
+        CancellationToken cancellationToken);
+
     Task<StoreGameDetailResponse?> GetGameDetailAsync(
         Guid? viewerUserId,
         string slug,

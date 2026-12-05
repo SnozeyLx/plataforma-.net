@@ -32,6 +32,54 @@ public static class StoreAndSocialFeatureEndpoints
             .WithSummary("Get full store game page data, WebGL lock/unlock status, studio link, and requirements")
             .AllowAnonymous();
 
+        storeGroup.MapGet("/top-sellers", GetTopSellersAsync)
+            .WithName("GetStoreTopSellers")
+            .WithSummary("Best-selling published games by paid purchases in the last days (default 30)")
+            .AllowAnonymous();
+
+        storeGroup.MapGet("/games/{slug}/reviews", GetReviewsAsync)
+            .WithName("GetGameReviews")
+            .WithSummary("Review summary, the viewer's own review and a page of reviews (filter: all|positive|negative)")
+            .AllowAnonymous()
+            .Produces<GameReviewPageResponse>()
+            .Produces(StatusCodes.Status404NotFound);
+
+        storeGroup.MapPut("/games/{slug}/reviews", UpsertReviewAsync)
+            .WithName("UpsertGameReview")
+            .WithSummary("Create or edit the viewer's review; only players who own the game can review it")
+            .RequireAuthorization()
+            .Accepts<UpsertGameReviewRequest>("application/json")
+            .Produces<GameReviewResponse>()
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status400BadRequest);
+
+        storeGroup.MapDelete("/games/{slug}/reviews", DeleteReviewAsync)
+            .WithName("DeleteGameReview")
+            .WithSummary("Delete the viewer's review")
+            .RequireAuthorization();
+
+        storeGroup.MapGet("/games/{slug}/comments", GetCommentsAsync)
+            .WithName("GetGameComments")
+            .WithSummary("Newest-first page of the game's public comments")
+            .AllowAnonymous()
+            .Produces<GameCommentPageResponse>()
+            .Produces(StatusCodes.Status404NotFound);
+
+        storeGroup.MapPost("/games/{slug}/comments", CreateCommentAsync)
+            .WithName("CreateGameComment")
+            .WithSummary("Post a comment on the game page (cooldown and daily limit per player)")
+            .RequireAuthorization()
+            .RequireRateLimiting("strict")
+            .Accepts<CreateGameCommentRequest>("application/json")
+            .Produces<GameCommentResponse>(StatusCodes.Status201Created)
+            .Produces(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status409Conflict);
+
+        storeGroup.MapDelete("/games/{slug}/comments/{commentId:guid}", DeleteCommentAsync)
+            .WithName("DeleteGameComment")
+            .WithSummary("Delete a comment (its author or an admin)")
+            .RequireAuthorization();
+
         storeGroup.MapPost("/games/{slug}/acquire", AcquireFreeGameAsync)
             .WithName("AcquireFreeStoreGame")
             .WithSummary("Acquire a R$ 0,00 published game immediately without requiring wallet balance or payment gateway")
@@ -164,6 +212,117 @@ public static class StoreAndSocialFeatureEndpoints
     {
         var detail = await storeService.GetGameDetailAsync(TryGetUserId(principal), slug, cancellationToken);
         return detail is null ? TypedResults.NotFound() : TypedResults.Ok(detail);
+    }
+
+    private static async Task<Ok<IReadOnlyList<StoreGameCardResponse>>> GetTopSellersAsync(
+        ClaimsPrincipal principal,
+        IStoreCatalogService storeService,
+        int days = 30,
+        int limit = 8,
+        CancellationToken cancellationToken = default) =>
+        TypedResults.Ok(await storeService.GetTopSellersAsync(TryGetUserId(principal), days, limit, cancellationToken));
+
+    private static async Task<IResult> GetReviewsAsync(
+        string slug,
+        ClaimsPrincipal principal,
+        IGameCommunityService community,
+        string? filter = null,
+        string? cursor = null,
+        int limit = 10,
+        CancellationToken cancellationToken = default) =>
+        WalletEndpointHelpers.ToHttpResult(
+            await community.GetReviewsAsync(TryGetUserId(principal), slug, filter, cursor, limit, cancellationToken));
+
+    private static async Task<IResult> UpsertReviewAsync(
+        string slug,
+        UpsertGameReviewRequest? request,
+        ClaimsPrincipal principal,
+        IGameCommunityService community,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        if (request is null)
+        {
+            return TypedResults.Problem(detail: "Envie a recomendação e o texto da avaliação.", statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        return WalletEndpointHelpers.ToHttpResult(
+            await community.UpsertReviewAsync(userId.Value, slug, request, cancellationToken));
+    }
+
+    private static async Task<IResult> DeleteReviewAsync(
+        string slug,
+        ClaimsPrincipal principal,
+        IGameCommunityService community,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        var result = await community.DeleteReviewAsync(userId.Value, slug, cancellationToken);
+        return result.Status == ServiceResultStatus.Ok ? TypedResults.NoContent() : WalletEndpointHelpers.ToHttpResult(result);
+    }
+
+    private static async Task<IResult> GetCommentsAsync(
+        string slug,
+        ClaimsPrincipal principal,
+        IGameCommunityService community,
+        UserManager<ApplicationUser> userManager,
+        IOptions<PlatformAdminOptions> adminOptions,
+        string? cursor = null,
+        int limit = 20,
+        CancellationToken cancellationToken = default)
+    {
+        var userId = TryGetUserId(principal);
+        var isAdmin = userId.HasValue
+            && await AdminAuthorizationHelper.IsAdminAsync(principal, userId.Value, adminOptions.Value, userManager);
+        return WalletEndpointHelpers.ToHttpResult(
+            await community.GetCommentsAsync(userId, isAdmin, slug, cursor, limit, cancellationToken));
+    }
+
+    private static async Task<IResult> CreateCommentAsync(
+        string slug,
+        CreateGameCommentRequest? request,
+        ClaimsPrincipal principal,
+        IGameCommunityService community,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        return WalletEndpointHelpers.ToHttpResult(
+            await community.CreateCommentAsync(userId.Value, slug, request ?? new CreateGameCommentRequest(null), cancellationToken));
+    }
+
+    private static async Task<IResult> DeleteCommentAsync(
+        string slug,
+        Guid commentId,
+        ClaimsPrincipal principal,
+        IGameCommunityService community,
+        UserManager<ApplicationUser> userManager,
+        IOptions<PlatformAdminOptions> adminOptions,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        var isAdmin = await AdminAuthorizationHelper.IsAdminAsync(principal, userId.Value, adminOptions.Value, userManager);
+        var result = await community.DeleteCommentAsync(userId.Value, isAdmin, slug, commentId, cancellationToken);
+        return result.Status == ServiceResultStatus.Ok ? TypedResults.NoContent() : WalletEndpointHelpers.ToHttpResult(result);
     }
 
     private static async Task<Results<Ok<StudioDetailResponse>, NotFound>> GetStudioAsync(

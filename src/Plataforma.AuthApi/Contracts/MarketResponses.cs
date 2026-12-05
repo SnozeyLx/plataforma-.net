@@ -32,7 +32,9 @@ public sealed record GameItemResponse(
     bool IsTradable,
     int? LowestListingCents,
     int ActiveListingCount,
-    int OwnedCount);
+    int OwnedCount,
+    GameItemKind Kind = GameItemKind.Cosmetic,
+    int? FaceValue = null);
 
 /// <summary>One recorded reference value.</summary>
 public sealed record ItemPricePointResponse(int PriceCents, string Reason, DateTimeOffset RecordedAtUtc);
@@ -56,7 +58,9 @@ public sealed record InventoryItemResponse(
     InventoryItemStatus Status,
     bool IsTradable,
     Guid? ActiveListingId,
-    int? ListingPriceCents);
+    int? ListingPriceCents,
+    GameItemKind Kind = GameItemKind.Cosmetic,
+    int? FaceValue = null);
 
 /// <summary>The player's inventory and its total value.</summary>
 public sealed record InventoryResponse(long TotalValueCents, int ItemCount, IReadOnlyList<InventoryItemResponse> Items);
@@ -79,7 +83,19 @@ public sealed record MarketListingResponse(
     DateTimeOffset CreatedAtUtc);
 
 /// <summary>Result of buying something with wallet balance.</summary>
-public sealed record WalletPurchaseResponse(InventoryItemResponse Item, long BalanceCents);
+public sealed record WalletPurchaseResponse(InventoryItemResponse Item, long BalanceCents, int Quantity = 1);
+
+/// <summary>Request body to buy several copies from the store at once (chips).</summary>
+public sealed record StorePurchaseRequest(int Quantity);
+
+/// <summary>Request body to list several free copies of the same item at the same unit price.</summary>
+public sealed record CreateBulkListingRequest(string ItemSlug, int Quantity, int PriceCents);
+
+/// <summary>Request body to buy the cheapest listings of an item, up to a unit price.</summary>
+public sealed record BuyCheapestRequest(string ItemSlug, int Quantity, int MaxUnitPriceCents);
+
+/// <summary>Result of buying several listings.</summary>
+public sealed record BulkMarketPurchaseResponse(int Requested, int Bought, long SpentCents, long BalanceCents);
 
 /// <summary>Request body to list an inventory copy for sale.</summary>
 public sealed record CreateListingRequest(Guid InventoryItemId, int PriceCents);

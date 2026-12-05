@@ -145,6 +145,95 @@ namespace Plataforma.Database.Migrations
                     b.ToTable("AspNetUserTokens", (string)null);
                 });
 
+            modelBuilder.Entity("Plataforma.Database.Entities.ChipHandSettlement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(36)");
+
+                    b.Property<string>("HandKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<long>("MovedUnits")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("SettledAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("TableKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TableKey", "HandKey")
+                        .IsUnique();
+
+                    b.ToTable("ChipHandSettlements");
+                });
+
+            modelBuilder.Entity("Plataforma.Database.Entities.ChipTableSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(36)");
+
+                    b.Property<long>("BuyInUnits")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("CloseReason")
+                        .HasMaxLength(32)
+                        .HasColumnType("varchar(32)");
+
+                    b.Property<DateTime?>("ClosedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<Guid>("GameId")
+                        .HasColumnType("char(36)");
+
+                    b.Property<DateTime>("LastSeenAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateTime>("OpenedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<long>("StackUnits")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("varchar(16)");
+
+                    b.Property<string>("TableKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("char(36)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("GameId");
+
+                    b.HasIndex("Status", "LastSeenAtUtc");
+
+                    b.HasIndex("TableKey", "Status");
+
+                    b.HasIndex("UserId", "Status");
+
+                    b.ToTable("ChipTableSessions", t =>
+                        {
+                            t.HasCheckConstraint("CK_ChipTableSessions_BuyInPositive", "BuyInUnits > 0");
+
+                            t.HasCheckConstraint("CK_ChipTableSessions_StackNotNegative", "StackUnits >= 0");
+                        });
+                });
+
             modelBuilder.Entity("Plataforma.Database.Entities.FriendConnection", b =>
                 {
                     b.Property<Guid>("Id")
@@ -459,6 +548,9 @@ namespace Plataforma.Database.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("varchar(500)");
 
+                    b.Property<int?>("FaceValue")
+                        .HasColumnType("int");
+
                     b.Property<Guid>("GameId")
                         .HasColumnType("char(36)");
 
@@ -471,6 +563,13 @@ namespace Plataforma.Database.Migrations
 
                     b.Property<bool>("IsTradable")
                         .HasColumnType("tinyint(1)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("varchar(16)")
+                        .HasDefaultValue("Cosmetic");
 
                     b.Property<int?>("MarketPriceCents")
                         .HasColumnType("int");
@@ -516,6 +615,8 @@ namespace Plataforma.Database.Migrations
 
                     b.ToTable("GameItems", t =>
                         {
+                            t.HasCheckConstraint("CK_GameItems_ChipFaceValue", "FaceValue IS NULL OR FaceValue > 0");
+
                             t.HasCheckConstraint("CK_GameItems_ReferencePricePositive", "ReferencePriceCents > 0");
 
                             t.HasCheckConstraint("CK_GameItems_StoreSoldWithinSupply", "MaxSupply IS NULL OR StoreSoldCount <= MaxSupply");
@@ -1088,6 +1189,9 @@ namespace Plataforma.Database.Migrations
                         .HasMaxLength(24)
                         .HasColumnType("varchar(24)");
 
+                    b.Property<Guid?>("ChipSessionId")
+                        .HasColumnType("char(36)");
+
                     b.Property<Guid>("ItemId")
                         .HasColumnType("char(36)");
 
@@ -1100,6 +1204,8 @@ namespace Plataforma.Database.Migrations
                         .HasColumnType("char(36)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ChipSessionId");
 
                     b.HasIndex("ItemId");
 
@@ -1609,6 +1715,21 @@ namespace Plataforma.Database.Migrations
                         .WithMany()
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Plataforma.Database.Entities.ChipTableSession", b =>
+                {
+                    b.HasOne("Plataforma.Database.Entities.Game", null)
+                        .WithMany()
+                        .HasForeignKey("GameId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Plataforma.Database.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

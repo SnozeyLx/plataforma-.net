@@ -13,6 +13,18 @@ public enum GameItemStatus
 }
 
 /// <summary>
+/// What kind of thing an item is.
+/// </summary>
+public enum GameItemKind
+{
+    /// <summary>A cosmetic or equipment item.</summary>
+    Cosmetic = 0,
+
+    /// <summary>A table chip: worth <see cref="GameItem.FaceValue"/> units at chip tables.</summary>
+    Chip = 1
+}
+
+/// <summary>
 /// A cosmetic or equipment item that belongs to a game and has a reference value in BRL cents.
 /// </summary>
 public sealed class GameItem
@@ -41,6 +53,16 @@ public sealed class GameItem
     /// Gets or sets the optional description.
     /// </summary>
     public string? Description { get; set; }
+
+    /// <summary>
+    /// Gets or sets what kind of item this is.
+    /// </summary>
+    public GameItemKind Kind { get; set; } = GameItemKind.Cosmetic;
+
+    /// <summary>
+    /// Gets or sets the value of one chip at the table, in chip units (only for <see cref="GameItemKind.Chip"/>).
+    /// </summary>
+    public int? FaceValue { get; set; }
 
     /// <summary>
     /// Gets or sets the rarity label (e.g. Comum, Raro, Épico).
@@ -150,7 +172,10 @@ public enum InventoryItemStatus
     Owned = 0,
 
     /// <summary>The item is announced on the market and cannot be listed again or moved.</summary>
-    Listed = 1
+    Listed = 1,
+
+    /// <summary>The chip was brought to a chip table and cannot be listed or moved until the player leaves.</summary>
+    InPlay = 2
 }
 
 /// <summary>
@@ -177,6 +202,11 @@ public sealed class UserInventoryItem
     /// Gets or sets whether the copy is free or listed.
     /// </summary>
     public InventoryItemStatus Status { get; set; } = InventoryItemStatus.Owned;
+
+    /// <summary>
+    /// Gets or sets the chip table session holding this copy while it is <see cref="InventoryItemStatus.InPlay"/>.
+    /// </summary>
+    public Guid? ChipSessionId { get; set; }
 
     /// <summary>
     /// Gets or sets how the current owner got it (e.g. <c>StorePurchase</c>, <c>MarketPurchase</c>, <c>Grant</c>).

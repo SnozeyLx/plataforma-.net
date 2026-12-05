@@ -24,11 +24,20 @@ public interface IItemMarketService
     /// <summary>Buys a new copy from the store at the reference value, paying with the wallet.</summary>
     Task<ServiceResult<WalletPurchaseResponse>> BuyFromStoreAsync(Guid userId, string slug, CancellationToken cancellationToken);
 
+    /// <summary>Buys several copies from the store at once (only chips can be bought in quantity).</summary>
+    Task<ServiceResult<WalletPurchaseResponse>> BuyFromStoreAsync(Guid userId, string slug, int quantity, CancellationToken cancellationToken);
+
     /// <summary>Lists active market listings, cheapest first.</summary>
     Task<IReadOnlyList<MarketListingResponse>> ListListingsAsync(Guid? viewerUserId, string? itemSlug, CancellationToken cancellationToken);
 
     /// <summary>Lists one inventory copy for sale.</summary>
     Task<ServiceResult<MarketListingResponse>> CreateListingAsync(Guid userId, Guid inventoryItemId, int priceCents, CancellationToken cancellationToken);
+
+    /// <summary>Lists several free copies of the same item at the same unit price (one listing per copy).</summary>
+    Task<ServiceResult<IReadOnlyList<MarketListingResponse>>> CreateBulkListingAsync(Guid userId, string itemSlug, int quantity, int priceCents, CancellationToken cancellationToken);
+
+    /// <summary>Buys the cheapest listings of an item, one by one, up to a unit price.</summary>
+    Task<ServiceResult<BulkMarketPurchaseResponse>> BuyCheapestAsync(Guid buyerUserId, string itemSlug, int quantity, int maxUnitPriceCents, CancellationToken cancellationToken);
 
     /// <summary>Withdraws the seller's listing and frees the copy.</summary>
     Task<ServiceResult<MarketListingResponse>> CancelListingAsync(Guid userId, Guid listingId, CancellationToken cancellationToken);
@@ -48,6 +57,9 @@ public sealed class ItemMarketService(
     TimeProvider timeProvider,
     ILogger<ItemMarketService> logger) : IItemMarketService
 {
+    /// <summary>Most copies bought or listed in one bulk operation.</summary>
+    public const int MaxQuantityPerOperation = 500;
+
     private readonly WalletOptions rules = configuredWallet.Value;
 
     /// <inheritdoc />
@@ -132,14 +144,20 @@ public sealed class ItemMarketService(
                 row.copy.Status,
                 row.item.IsTradable && row.item.Status == GameItemStatus.Active,
                 listing?.Id,
-                listing?.PriceCents);
+                listing?.PriceCents,
+                row.item.Kind,
+                row.item.FaceValue);
         }).ToArray();
 
         return new InventoryResponse(items.Sum(item => (long)item.CurrentValueCents), items.Length, items);
     }
 
     /// <inheritdoc />
-    public async Task<ServiceResult<WalletPurchaseResponse>> BuyFromStoreAsync(Guid userId, string slug, CancellationToken cancellationToken)
+    public Task<ServiceResult<WalletPurchaseResponse>> BuyFromStoreAsync(Guid userId, string slug, CancellationToken cancellationToken) =>
+        BuyFromStoreAsync(userId, slug, 1, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<ServiceResult<WalletPurchaseResponse>> BuyFromStoreAsync(Guid userId, string slug, int quantity, CancellationToken cancellationToken)
     {
         var item = await database.GameItems.AsNoTracking().SingleOrDefaultAsync(entry => entry.Slug == slug, cancellationToken);
         if (item is null || item.Status != GameItemStatus.Active || !item.IsSoldInStore)
@@ -147,13 +165,24 @@ public sealed class ItemMarketService(
             return ServiceResult<WalletPurchaseResponse>.Fail(ServiceResultStatus.NotFound, "Este item não está à venda na loja.");
         }
 
-        if (item.MaxSupply is { } supply && item.StoreSoldCount >= supply)
+        if (quantity < 1 || quantity > MaxQuantityPerOperation || (quantity > 1 && item.Kind != GameItemKind.Chip))
         {
-            return ServiceResult<WalletPurchaseResponse>.Fail(ServiceResultStatus.Conflict, "Esgotado na loja. Procure este item no mercado entre jogadores.");
+            return ServiceResult<WalletPurchaseResponse>.Fail(
+                ServiceResultStatus.ValidationFailed,
+                item.Kind == GameItemKind.Chip ? $"Compre entre 1 e {MaxQuantityPerOperation} fichas por vez." : "Este item é vendido uma unidade por vez.");
+        }
+
+        if (item.MaxSupply is { } supply && item.StoreSoldCount + quantity > supply)
+        {
+            return ServiceResult<WalletPurchaseResponse>.Fail(
+                ServiceResultStatus.Conflict,
+                item.StoreSoldCount >= supply
+                    ? "Esgotado na loja. Procure este item no mercado entre jogadores."
+                    : $"A loja só tem mais {supply - item.StoreSoldCount} unidade(s) deste item.");
         }
 
         var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
-        var copy = new UserInventoryItem
+        var copies = Enumerable.Range(0, quantity).Select(_ => new UserInventoryItem
         {
             UserId = userId,
             ItemId = item.Id,
@@ -161,38 +190,155 @@ public sealed class ItemMarketService(
             AcquisitionType = "StorePurchase",
             AcquiredPriceCents = item.ReferencePriceCents,
             AcquiredAtUtc = nowUtc
-        };
+        }).ToList();
+        var totalCents = (long)item.ReferencePriceCents * quantity;
 
         await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
 
-        // Claim one unit of the edition first: concurrent buyers can never exceed MaxSupply.
+        // Claim the units of the edition first: concurrent buyers can never exceed MaxSupply.
         var claimed = await database.GameItems
-            .Where(entry => entry.Id == item.Id && (entry.MaxSupply == null || entry.StoreSoldCount < entry.MaxSupply))
-            .ExecuteUpdateAsync(setters => setters.SetProperty(entry => entry.StoreSoldCount, entry => entry.StoreSoldCount + 1), cancellationToken);
+            .Where(entry => entry.Id == item.Id && (entry.MaxSupply == null || entry.StoreSoldCount + quantity <= entry.MaxSupply))
+            .ExecuteUpdateAsync(setters => setters.SetProperty(entry => entry.StoreSoldCount, entry => entry.StoreSoldCount + quantity), cancellationToken);
         if (claimed == 0)
         {
             await transaction.RollbackAsync(CancellationToken.None);
             return ServiceResult<WalletPurchaseResponse>.Fail(ServiceResultStatus.Conflict, "Esgotado na loja. Procure este item no mercado entre jogadores.");
         }
 
+        var description = quantity == 1 ? $"Item da loja: {item.Name}" : $"Item da loja: {quantity}x {item.Name}";
         var posted = await ledger.PostAsync(
-            new LedgerEntry(userId, WalletTransactionType.ItemPurchase, -item.ReferencePriceCents, $"Item da loja: {item.Name}", $"item-purchase:{copy.Id}", "InventoryItem", copy.Id),
+            new LedgerEntry(userId, WalletTransactionType.ItemPurchase, -totalCents, description, $"item-purchase:{copies[0].Id}", "InventoryItem", copies[0].Id),
             cancellationToken);
         if (posted.Status == LedgerPostStatus.InsufficientFunds)
         {
-            // Rolling back also returns the claimed unit to the store.
+            // Rolling back also returns the claimed units to the store.
             await transaction.RollbackAsync(CancellationToken.None);
             return ServiceResult<WalletPurchaseResponse>.Fail(
                 ServiceResultStatus.InsufficientFunds,
-                $"Saldo insuficiente: o item custa {StorePricing.FormatBrl(item.ReferencePriceCents)} e você tem {StorePricing.FormatBrl(posted.BalanceCents)}.");
+                $"Saldo insuficiente: o total é {StorePricing.FormatBrl(totalCents)} e você tem {StorePricing.FormatBrl(posted.BalanceCents)}.");
         }
 
-        database.UserInventoryItems.Add(copy);
+        database.UserInventoryItems.AddRange(copies);
         await database.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
         return ServiceResult<WalletPurchaseResponse>.Created(
-            new WalletPurchaseResponse(await LoadInventoryItemAsync(copy.Id, cancellationToken), posted.BalanceCents));
+            new WalletPurchaseResponse(await LoadInventoryItemAsync(copies[0].Id, cancellationToken), posted.BalanceCents, quantity));
+    }
+
+    /// <inheritdoc />
+    public async Task<ServiceResult<IReadOnlyList<MarketListingResponse>>> CreateBulkListingAsync(
+        Guid userId,
+        string itemSlug,
+        int quantity,
+        int priceCents,
+        CancellationToken cancellationToken)
+    {
+        if (quantity < 1 || quantity > MaxQuantityPerOperation)
+        {
+            return ServiceResult<IReadOnlyList<MarketListingResponse>>.Fail(ServiceResultStatus.ValidationFailed, $"Anuncie entre 1 e {MaxQuantityPerOperation} unidades por vez.");
+        }
+
+        var item = await database.GameItems.AsNoTracking().SingleOrDefaultAsync(entry => entry.Slug == itemSlug, cancellationToken);
+        if (item is null)
+        {
+            return ServiceResult<IReadOnlyList<MarketListingResponse>>.Fail(ServiceResultStatus.NotFound, "Item não encontrado.");
+        }
+
+        var copyIds = await database.UserInventoryItems.AsNoTracking()
+            .Where(copy => copy.UserId == userId && copy.ItemId == item.Id && copy.Status == InventoryItemStatus.Owned)
+            .OrderBy(copy => copy.AcquiredAtUtc)
+            .Select(copy => copy.Id)
+            .Take(quantity)
+            .ToListAsync(cancellationToken);
+        if (copyIds.Count < quantity)
+        {
+            return ServiceResult<IReadOnlyList<MarketListingResponse>>.Fail(
+                ServiceResultStatus.ValidationFailed,
+                $"Você tem só {copyIds.Count} unidade(s) livre(s) de {item.Name} (as que estão na mesa ou já anunciadas não contam).");
+        }
+
+        var created = new List<MarketListingResponse>(quantity);
+        foreach (var copyId in copyIds)
+        {
+            var result = await CreateListingAsync(userId, copyId, priceCents, cancellationToken);
+            if (result.Value is null)
+            {
+                // The first failure (price bounds, limit) stops here; what was listed stays listed.
+                return created.Count == 0
+                    ? ServiceResult<IReadOnlyList<MarketListingResponse>>.Fail(result.Status, result.Error ?? "Não foi possível anunciar.")
+                    : ServiceResult<IReadOnlyList<MarketListingResponse>>.Created(created);
+            }
+
+            created.Add(result.Value);
+        }
+
+        return ServiceResult<IReadOnlyList<MarketListingResponse>>.Created(created);
+    }
+
+    /// <inheritdoc />
+    public async Task<ServiceResult<BulkMarketPurchaseResponse>> BuyCheapestAsync(
+        Guid buyerUserId,
+        string itemSlug,
+        int quantity,
+        int maxUnitPriceCents,
+        CancellationToken cancellationToken)
+    {
+        if (quantity < 1 || quantity > MaxQuantityPerOperation || maxUnitPriceCents < 1)
+        {
+            return ServiceResult<BulkMarketPurchaseResponse>.Fail(ServiceResultStatus.ValidationFailed, $"Compre entre 1 e {MaxQuantityPerOperation} unidades por vez.");
+        }
+
+        var candidates = await (
+            from listing in database.MarketListings.AsNoTracking()
+            join item in database.GameItems.AsNoTracking() on listing.ItemId equals item.Id
+            where item.Slug == itemSlug
+                && listing.Status == MarketListingStatus.Active
+                && listing.SellerUserId != buyerUserId
+                && listing.PriceCents <= maxUnitPriceCents
+            orderby listing.PriceCents, listing.CreatedAtUtc
+            select listing.Id)
+            .Take(quantity * 2)
+            .ToListAsync(cancellationToken);
+
+        var bought = 0;
+        long spent = 0;
+        long? balance = null;
+        string? lastError = null;
+        var lastStatus = ServiceResultStatus.Conflict;
+        foreach (var listingId in candidates)
+        {
+            if (bought == quantity)
+            {
+                break;
+            }
+
+            database.ChangeTracker.Clear();
+            var result = await BuyListingAsync(buyerUserId, listingId, cancellationToken);
+            if (result.Value is not null)
+            {
+                bought++;
+                spent += result.Value.Item.AcquiredPriceCents;
+                balance = result.Value.BalanceCents;
+                continue;
+            }
+
+            lastError = result.Error;
+            lastStatus = result.Status;
+            if (result.Status == ServiceResultStatus.InsufficientFunds)
+            {
+                break;
+            }
+        }
+
+        if (bought == 0)
+        {
+            return ServiceResult<BulkMarketPurchaseResponse>.Fail(
+                candidates.Count == 0 ? ServiceResultStatus.Conflict : lastStatus,
+                candidates.Count == 0 ? "Nenhum anúncio até esse preço agora." : lastError ?? "Não foi possível comprar.");
+        }
+
+        return ServiceResult<BulkMarketPurchaseResponse>.Ok(new BulkMarketPurchaseResponse(quantity, bought, spent, balance ?? 0));
     }
 
     /// <inheritdoc />
@@ -256,9 +402,20 @@ public sealed class ItemMarketService(
                 $"O preço deve ficar entre {StorePricing.FormatBrl(minPrice)} e {StorePricing.FormatBrl(maxPrice)} (cotação atual: {StorePricing.FormatBrl(quote)}).");
         }
 
-        var activeListings = await database.MarketListings.CountAsync(
-            listing => listing.SellerUserId == userId && listing.Status == MarketListingStatus.Active,
-            cancellationToken);
+        if (row.copy.Status == InventoryItemStatus.InPlay)
+        {
+            return ServiceResult<MarketListingResponse>.Fail(ServiceResultStatus.Conflict, "Esta ficha está em jogo numa mesa. Saia da mesa para anunciar.");
+        }
+
+        // Chips are sold in bulk, so they do not count toward the per-player listing limit.
+        var activeListings = row.item.Kind == GameItemKind.Chip
+            ? 0
+            : await (
+                from active in database.MarketListings
+                join listedItem in database.GameItems on active.ItemId equals listedItem.Id
+                where active.SellerUserId == userId && active.Status == MarketListingStatus.Active && listedItem.Kind != GameItemKind.Chip
+                select active.Id)
+                .CountAsync(cancellationToken);
         if (activeListings >= rules.MaxActiveListingsPerUser)
         {
             return ServiceResult<MarketListingResponse>.Fail(
@@ -551,7 +708,9 @@ public sealed class ItemMarketService(
                 entry.Item.IsTradable && entry.Item.Status == GameItemStatus.Active,
                 market?.Lowest,
                 market?.Count ?? 0,
-                owned.GetValueOrDefault(entry.Item.Id));
+                owned.GetValueOrDefault(entry.Item.Id),
+                entry.Item.Kind,
+                entry.Item.FaceValue);
         }).ToArray();
     }
 

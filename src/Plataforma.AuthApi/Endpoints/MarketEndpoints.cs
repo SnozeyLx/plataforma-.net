@@ -30,7 +30,7 @@ public static class MarketEndpoints
             .Produces<GameItemHistoryResponse>();
         items.MapPost("/{slug}/purchase", BuyFromStoreAsync)
             .WithName("BuyGameItem")
-            .WithSummary("Buy a new copy from the store with the wallet balance")
+            .WithSummary("Buy a new copy from the store with the wallet balance (chips: ?quantity=1-500)")
             .Produces<WalletPurchaseResponse>(StatusCodes.Status201Created)
             .Produces(StatusCodes.Status402PaymentRequired);
 
@@ -54,6 +54,15 @@ public static class MarketEndpoints
             .WithName("CreateMarketListing")
             .WithSummary("List an inventory item for sale")
             .Produces<MarketListingResponse>(StatusCodes.Status201Created);
+        market.MapPost("/bulk", CreateBulkListingAsync)
+            .WithName("CreateBulkMarketListing")
+            .WithSummary("List several free copies of the same item (e.g. chips) at the same unit price")
+            .Produces<IReadOnlyList<MarketListingResponse>>(StatusCodes.Status201Created);
+        market.MapPost("/buy-cheapest", BuyCheapestAsync)
+            .WithName("BuyCheapestMarketListings")
+            .WithSummary("Buy the cheapest listings of an item, up to a unit price")
+            .Produces<BulkMarketPurchaseResponse>()
+            .Produces(StatusCodes.Status402PaymentRequired);
         market.MapDelete("/{listingId:guid}", CancelListingAsync)
             .WithName("CancelMarketListing")
             .WithSummary("Cancel one of the player's listings")
@@ -92,10 +101,53 @@ public static class MarketEndpoints
             : TypedResults.Ok(history);
     }
 
-    private static async Task<IResult> BuyFromStoreAsync(string slug, ClaimsPrincipal principal, IItemMarketService market, CancellationToken cancellationToken) =>
+    private static async Task<IResult> BuyFromStoreAsync(
+        string slug,
+        ClaimsPrincipal principal,
+        IItemMarketService market,
+        CancellationToken cancellationToken,
+        int quantity = 1) =>
         TryGetUserId(principal) is { } userId
-            ? ToHttpResult(await market.BuyFromStoreAsync(userId, slug, cancellationToken))
+            ? ToHttpResult(await market.BuyFromStoreAsync(userId, slug, quantity, cancellationToken))
             : TypedResults.Unauthorized();
+
+    private static async Task<IResult> CreateBulkListingAsync(
+        CreateBulkListingRequest? request,
+        ClaimsPrincipal principal,
+        IItemMarketService market,
+        CancellationToken cancellationToken)
+    {
+        if (TryGetUserId(principal) is not { } userId)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        if (request is null || string.IsNullOrWhiteSpace(request.ItemSlug))
+        {
+            return TypedResults.Problem(detail: "Informe o item e a quantidade.", statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        return ToHttpResult(await market.CreateBulkListingAsync(userId, request.ItemSlug, request.Quantity, request.PriceCents, cancellationToken));
+    }
+
+    private static async Task<IResult> BuyCheapestAsync(
+        BuyCheapestRequest? request,
+        ClaimsPrincipal principal,
+        IItemMarketService market,
+        CancellationToken cancellationToken)
+    {
+        if (TryGetUserId(principal) is not { } userId)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        if (request is null || string.IsNullOrWhiteSpace(request.ItemSlug))
+        {
+            return TypedResults.Problem(detail: "Informe o item, a quantidade e o preço máximo.", statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        return ToHttpResult(await market.BuyCheapestAsync(userId, request.ItemSlug, request.Quantity, request.MaxUnitPriceCents, cancellationToken));
+    }
 
     private static async Task<IResult> GetInventoryAsync(ClaimsPrincipal principal, IItemMarketService market, CancellationToken cancellationToken) =>
         TryGetUserId(principal) is { } userId

@@ -183,6 +183,8 @@ builder.Services.AddScoped<IPasswordResetEmailSender, SmtpPasswordResetEmailSend
 builder.Services.AddScoped<WalletLedger>();
 builder.Services.AddScoped<IWalletService, WalletService>();
 builder.Services.AddScoped<IItemMarketService, ItemMarketService>();
+builder.Services.AddScoped<IChipTableService, ChipTableService>();
+builder.Services.AddHostedService<ChipSessionSweeper>();
 builder.Services.AddHostedService<WithdrawalDispatchService>();
 builder.Services.AddHttpClient<IWooviClient, WooviClient>((services, client) =>
     client.Timeout = TimeSpan.FromSeconds(services.GetRequiredService<IOptions<WooviOptions>>().Value.RequestTimeoutSeconds));
@@ -223,6 +225,7 @@ app.MapStoreAndSocialFeatureEndpoints();
 app.MapStudioDashboardEndpoints();
 app.MapWalletEndpoints();
 app.MapMarketEndpoints();
+app.MapChipTableEndpoints();
 app.MapHub<FriendChatHub>("/api/chat/hub").RequireAuthorization();
 
 app.Run();

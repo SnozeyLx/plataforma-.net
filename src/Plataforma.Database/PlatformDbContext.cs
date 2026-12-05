@@ -145,6 +145,12 @@ public sealed class PlatformDbContext(
     /// <summary>Gets the player-to-player market listings.</summary>
     public DbSet<MarketListing> MarketListings => Set<MarketListing>();
 
+    /// <summary>Gets the players' stays at chip tables.</summary>
+    public DbSet<ChipTableSession> ChipTableSessions => Set<ChipTableSession>();
+
+    /// <summary>Gets the settled chip table hands (idempotency).</summary>
+    public DbSet<ChipHandSettlement> ChipHandSettlements => Set<ChipHandSettlement>();
+
     /// <inheritdoc />
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -745,6 +751,11 @@ public sealed class PlatformDbContext(
                 .HasConversion<string>()
                 .HasMaxLength(16)
                 .IsRequired();
+            entity.Property(item => item.Kind)
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .HasDefaultValue(GameItemKind.Cosmetic)
+                .IsRequired();
             entity.HasOne<Game>()
                 .WithMany()
                 .HasForeignKey(item => item.GameId)
@@ -756,6 +767,7 @@ public sealed class PlatformDbContext(
                 table.HasCheckConstraint("CK_GameItems_ReferencePricePositive", "ReferencePriceCents > 0");
                 // The store can never sell more copies than the edition size.
                 table.HasCheckConstraint("CK_GameItems_StoreSoldWithinSupply", "MaxSupply IS NULL OR StoreSoldCount <= MaxSupply");
+                table.HasCheckConstraint("CK_GameItems_ChipFaceValue", "FaceValue IS NULL OR FaceValue > 0");
             });
         });
 
@@ -787,6 +799,7 @@ public sealed class PlatformDbContext(
                 .HasForeignKey(copy => copy.ItemId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(copy => new { copy.UserId, copy.ItemId });
+            entity.HasIndex(copy => copy.ChipSessionId);
         });
 
         builder.Entity<MarketListing>(entity =>
@@ -812,6 +825,41 @@ public sealed class PlatformDbContext(
             entity.HasIndex(listing => new { listing.SellerUserId, listing.Status });
             entity.HasIndex(listing => new { listing.InventoryItemId, listing.Status });
             entity.ToTable(table => table.HasCheckConstraint("CK_MarketListings_PricePositive", "PriceCents > 0"));
+        });
+
+        builder.Entity<ChipTableSession>(entity =>
+        {
+            entity.HasKey(session => session.Id);
+            entity.Property(session => session.TableKey).HasMaxLength(64).IsRequired();
+            entity.Property(session => session.CloseReason).HasMaxLength(32);
+            entity.Property(session => session.Status)
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .IsRequired();
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(session => session.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Game>()
+                .WithMany()
+                .HasForeignKey(session => session.GameId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(session => new { session.UserId, session.Status });
+            entity.HasIndex(session => new { session.TableKey, session.Status });
+            entity.HasIndex(session => new { session.Status, session.LastSeenAtUtc });
+            entity.ToTable(table =>
+            {
+                table.HasCheckConstraint("CK_ChipTableSessions_BuyInPositive", "BuyInUnits > 0");
+                table.HasCheckConstraint("CK_ChipTableSessions_StackNotNegative", "StackUnits >= 0");
+            });
+        });
+
+        builder.Entity<ChipHandSettlement>(entity =>
+        {
+            entity.HasKey(settlement => settlement.Id);
+            entity.Property(settlement => settlement.TableKey).HasMaxLength(64).IsRequired();
+            entity.Property(settlement => settlement.HandKey).HasMaxLength(64).IsRequired();
+            entity.HasIndex(settlement => new { settlement.TableKey, settlement.HandKey }).IsUnique();
         });
     }
 }

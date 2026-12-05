@@ -115,7 +115,7 @@ public static class PokerWalletEndpoints
         return coins is null ? Results.NotFound() : Results.Ok(new InternalPokerWalletResponse(userId, coins.Value));
     }
 
-    private static bool IsAuthorizedInternalRequest(
+    internal static bool IsAuthorizedInternalRequest(
         HttpContext context,
         IConfiguration configuration,
         JwtOptions jwtOptions)

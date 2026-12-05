@@ -25,7 +25,8 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
         bool isPrivate = false,
         string? password = null,
         string? gameMode = "poker",
-        bool allowBots = false)
+        bool allowBots = false,
+        bool chipTable = false)
     {
         var normalizedLobbyName = NormalizeLobbyName(lobbyName);
         if (normalizedLobbyName is null)
@@ -34,7 +35,7 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
         }
 
         var spec = NormalizeGameMode(gameMode);
-        if (spec is null)
+        if (spec is null || (chipTable && spec.GameKind > CardGameModeCatalog.ShortDeck.GameKind))
         {
             return new CoopLobbyOperationResult(CoopLobbyOperationStatus.UnsupportedGameMode);
         }
@@ -48,7 +49,7 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
         {
             var now = timeProvider.GetUtcNow();
             RemoveExpiredMembers(now);
-            if (FindMembership(userId) is not null)
+            if (!chipTable && FindMembership(userId) is not null)
             {
                 return new CoopLobbyOperationResult(CoopLobbyOperationStatus.AlreadyInLobby);
             }
@@ -64,18 +65,31 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
                 spec.Code,
                 spec.MaxSeats,
                 isPrivate,
-                allowBots,
+                allowBots && !chipTable,
                 passwordSalt,
                 passwordHash,
-                now);
+                now)
+            {
+                IsChipTable = chipTable
+            };
             lobby.HostUserId = userId;
             lobby.HostName = NormalizePlayerName(playerName);
-            lobby.Members.Add(userId, new Member(
-                userId,
-                lobby.HostName,
-                CoopLobbyRole.Player,
-                now,
-                now));
+
+            // Staff open chip tables for others: the creator does not take a place in the room.
+            if (chipTable)
+            {
+                lobby.EmptySinceAt = now;
+            }
+            else
+            {
+                lobby.Members.Add(userId, new Member(
+                    userId,
+                    lobby.HostName,
+                    CoopLobbyRole.Player,
+                    now,
+                    now));
+            }
+
             _lobbies.Add(lobby.LobbyId, lobby);
 
             return new CoopLobbyOperationResult(
@@ -217,6 +231,14 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
         }
     }
 
+    public bool IsChipTable(Guid lobbyId)
+    {
+        lock (_sync)
+        {
+            return _lobbies.TryGetValue(lobbyId, out var lobby) && lobby.IsChipTable;
+        }
+    }
+
     public bool Close(Guid lobbyId)
     {
         lock (_sync)
@@ -258,7 +280,9 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
             if (lobby.Members.Count == 0)
             {
                 lobby.EmptySinceAt ??= now;
-                if (lobby.EmptySinceAt.Value.Add(EmptyLobbyLifetime) <= now)
+
+                // Chip tables stay open while empty: staff close them.
+                if (!lobby.IsChipTable && lobby.EmptySinceAt.Value.Add(EmptyLobbyLifetime) <= now)
                 {
                     _lobbies.Remove(lobby.LobbyId);
                 }
@@ -331,7 +355,8 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
             lobby.GameMode,
             lobby.AllowBots,
             lobby.SeatedCount,
-            CountWatching(lobby));
+            CountWatching(lobby),
+            lobby.IsChipTable);
     }
 
     private static CoopLobbyResponse ToResponse(Lobby lobby, Guid viewerUserId)
@@ -363,7 +388,8 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
             lobby.GameMode,
             lobby.AllowBots,
             lobby.SeatedCount,
-            CountWatching(lobby));
+            CountWatching(lobby),
+            lobby.IsChipTable);
     }
 
     private static string FormatRole(CoopLobbyRole role) =>
@@ -474,6 +500,7 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
         public int PlayerCapacity { get; } = playerCapacity;
         public bool IsPrivate { get; } = isPrivate;
         public bool AllowBots { get; set; } = allowBots;
+        public bool IsChipTable { get; init; }
         public int SeatedCount { get; set; }
         public int SeatedHumanCount { get; set; }
         public byte[]? PasswordSalt { get; } = passwordSalt;

@@ -11,7 +11,8 @@ public interface ICoopLobbyService
         bool isPrivate = false,
         string? password = null,
         string? gameMode = "poker",
-        bool allowBots = false);
+        bool allowBots = false,
+        bool chipTable = false);
 
     IReadOnlyList<CoopLobbySummaryResponse> List();
 
@@ -30,6 +31,9 @@ public interface ICoopLobbyService
 
     /// <summary>Closes the room right away (used when nobody has been connected to its table for a while).</summary>
     bool Close(Guid lobbyId);
+
+    /// <summary>Whether the room is a chip table (created by staff, chips from the inventory, no bots).</summary>
+    bool IsChipTable(Guid lobbyId);
 
     /// <summary>Publishes the live table state (seated players, bots rule) reported by the game server.</summary>
     void UpdateTableState(Guid lobbyId, int seatedCount, int seatedHumanCount, bool allowBots);

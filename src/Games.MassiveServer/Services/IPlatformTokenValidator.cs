@@ -25,7 +25,41 @@ public interface IPlatformTokenValidator
         long delta,
         CancellationToken cancellationToken) =>
         Task.FromResult<long?>(null);
+
+    /// <summary>Whether the player may create chip tables (platform administrator or studio member).</summary>
+    Task<bool> CanHostChipTablesAsync(string accessToken, CancellationToken cancellationToken) =>
+        Task.FromResult(false);
+
+    /// <summary>Locks the chosen chips of a player at a chip table and opens a session.</summary>
+    Task<ChipBuyInResult> ChipBuyInAsync(
+        string tableKey,
+        Guid userId,
+        IReadOnlyList<ChipCount> chips,
+        CancellationToken cancellationToken) =>
+        Task.FromResult(new ChipBuyInResult(false, Guid.Empty, 0, "Mesas de fichas indisponíveis."));
+
+    /// <summary>Settles a finished hand of a chip table. True when applied (or already applied).</summary>
+    Task<bool> ChipSettleHandAsync(
+        string tableKey,
+        string handKey,
+        IReadOnlyList<(Guid SessionId, long StackUnits)> stacks,
+        CancellationToken cancellationToken) =>
+        Task.FromResult(false);
+
+    /// <summary>Keeps the table's chip sessions alive.</summary>
+    Task ChipHeartbeatAsync(string tableKey, IReadOnlyList<Guid> sessionIds, CancellationToken cancellationToken) =>
+        Task.CompletedTask;
+
+    /// <summary>Pays a chip session back as chips. True when closed (or already closed).</summary>
+    Task<bool> ChipCashOutAsync(Guid sessionId, string reason, CancellationToken cancellationToken) =>
+        Task.FromResult(false);
 }
+
+/// <summary>Chips of one denomination.</summary>
+public sealed record ChipCount(int FaceValue, int Count);
+
+/// <summary>Result of locking chips for a seat.</summary>
+public sealed record ChipBuyInResult(bool Success, Guid SessionId, long Units, string? Error);
 
 /// <summary>Represents the validated identity extracted from a platform access token.</summary>
 public sealed record ValidatedPlayer(Guid UserId, string? PlayerName = null);

@@ -38,7 +38,30 @@ public sealed class PokerClientCommand
 
     [JsonPropertyName("victoryAnimId")]
     public string? VictoryAnimId { get; set; }
+
+    /// <summary>Chip tables: the chips (face value and count) the player brings when sitting.</summary>
+    [JsonPropertyName("chips")]
+    public List<PokerChipCount>? Chips { get; set; }
 }
+
+/// <summary>Chips of one denomination in a sit command.</summary>
+public sealed class PokerChipCount
+{
+    [JsonPropertyName("faceValue")]
+    public int FaceValue { get; set; }
+
+    [JsonPropertyName("count")]
+    public int Count { get; set; }
+}
+
+/// <summary>Something the platform must persist for a chip table, in the order it happened.</summary>
+public abstract record ChipTableEvent;
+
+/// <summary>A hand finished: these are the stacks of every chip session at the table.</summary>
+public sealed record ChipHandReportEvent(string HandKey, IReadOnlyList<(Guid SessionId, long StackUnits)> Stacks) : ChipTableEvent;
+
+/// <summary>A chip player left the seat: pay the session's last reported stack back as chips.</summary>
+public sealed record ChipCashOutEvent(Guid SessionId, Guid UserId, string Reason) : ChipTableEvent;
 
 public sealed class PokerCommandResult(bool stateChanged, byte[]? directMessage = null)
 {
@@ -77,6 +100,10 @@ public sealed class PokerRoomSnapshot
     public int SecurityTier { get; init; }
     public int CurrencyKind { get; init; }
     public string CurrencyLabel { get; init; } = "moedas";
+    /// <summary>Chip table: players sit with chip items from the inventory and bet only those chips.</summary>
+    public bool IsChipTable { get; init; }
+    public long ChipMinBuyIn { get; init; }
+    public long ChipMaxBuyIn { get; init; }
     public bool ReplayEnabled { get; init; } = true;
     public bool AllowBots { get; init; }
     public bool IsPersistentWallet { get; init; } = true;
@@ -232,8 +259,45 @@ public sealed class PokerTableEngine : ITableGameEngine
     private readonly List<PokerReplayAction> _actions = [];
     private readonly List<RoundStat> _lastRoundStats = [];
     private readonly Dictionary<Guid, long> _pendingWalletDeltas = [];
+    private readonly List<ChipTableEvent> _chipEvents = [];
+    private readonly bool _chipTable;
+    private string _lastReportedChipHand = string.Empty;
 
-    public bool IsPersistentWallet => !_allowBots;
+    /// <summary>Smallest chip buy-in: 10 big blinds.</summary>
+    public const long ChipMinBuyIn = 20;
+
+    /// <summary>Largest chip buy-in: 100 big blinds.</summary>
+    public const long ChipMaxBuyIn = 200;
+
+    public bool IsPersistentWallet => !_allowBots && !_chipTable;
+
+    /// <summary>Players bet chip items brought from the inventory (no bots, no coin wallet).</summary>
+    public bool IsChipTable => _chipTable;
+
+    /// <summary>Identifies this table's chip sessions at the platform.</summary>
+    public string ChipTableKey => _matchId.ToString("N");
+
+    private string CurrencyWord => _chipTable ? "fichas" : "moedas";
+
+    /// <summary>Chip sessions seated right now (for heartbeats).</summary>
+    public IReadOnlyList<Guid> ChipSessionIds =>
+        _seats.Where(seat => seat.Occupied && seat.ChipSessionId is not null).Select(seat => seat.ChipSessionId!.Value).ToArray();
+
+    /// <summary>Whether this player is already seated (or being seated) at the table.</summary>
+    public bool IsSeated(Guid userId) => _members.TryGetValue(userId, out var member) && member.SeatIndex >= 0;
+
+    /// <summary>Returns and clears the chip events produced since the last call, in order.</summary>
+    public IReadOnlyList<ChipTableEvent> DrainChipEvents()
+    {
+        if (_chipEvents.Count == 0)
+        {
+            return [];
+        }
+
+        var events = _chipEvents.ToArray();
+        _chipEvents.Clear();
+        return events;
+    }
 
     public bool AllowBots => _allowBots;
 
@@ -265,6 +329,11 @@ public sealed class PokerTableEngine : ITableGameEngine
 
     private PokerCommandResult ToggleRankedVote(Member member)
     {
+        if (_chipTable)
+        {
+            return DirectStatus("Mesas de fichas já valem as fichas do inventário.");
+        }
+
         var error = _ranked.ToggleVote(member.UserId, _allowBots, SeatedHumanIds(), BotsSeated());
         if (error is not null)
         {
@@ -368,10 +437,21 @@ public sealed class PokerTableEngine : ITableGameEngine
     private string _winnerSummary = string.Empty;
     private PokerStreet _street = PokerStreet.WaitingForPlayers;
 
-    public PokerTableEngine(Guid matchId, bool allowBots, string gameMode = "poker")
+    public PokerTableEngine(Guid matchId, bool allowBots, string gameMode = "poker", bool chipTable = false)
     {
         _matchId = matchId;
-        _allowBots = allowBots;
+        _allowBots = allowBots && !chipTable;
+        _chipTable = chipTable;
+        if (chipTable)
+        {
+            // Chip tables: blinds 1/2 in chip units, buy-in between 10 and 100 big blinds.
+            _smallBlind = 1;
+            _bigBlind = 2;
+            _minRaiseStep = 2;
+            _defaultBuyIn = ChipMaxBuyIn;
+            _dealerMessage = "Mesa de fichas: sente-se escolhendo as fichas que vai levar.";
+        }
+
         if (!CardGameModeCatalog.TryNormalize(gameMode, out var spec)
             || (spec.Code != CardGameModeCatalog.Poker.Code
                 && spec.Code != CardGameModeCatalog.Omaha.Code
@@ -608,6 +688,11 @@ public sealed class PokerTableEngine : ITableGameEngine
 
     private PokerCommandResult Sit(Member member, PokerClientCommand command)
     {
+        if (_chipTable)
+        {
+            return DirectStatus("Nesta mesa você senta escolhendo as fichas do seu inventário.");
+        }
+
         if (_ranked.Requested)
         {
             return DirectStatus("A mesa está passando a valer moedas. Sente-se quando a próxima mão começar.");
@@ -638,13 +723,46 @@ public sealed class PokerTableEngine : ITableGameEngine
         }
 
         member.Wallet -= buyIn;
+        TakeSeat(member, seat, buyIn, command.AvatarId, command.VictoryAnimId, null);
+        return new PokerCommandResult(true);
+    }
+
+    /// <summary>
+    /// Seats a chip player whose chips the platform already locked (session <paramref name="sessionId"/>).
+    /// Returns false when no seat is free or the player is gone; the caller must then cash the session out.
+    /// </summary>
+    public bool SeatWithChips(Guid userId, int seatIndex, Guid sessionId, long units, string? avatarId, string? victoryAnimId)
+    {
+        if (!_chipTable || units <= 0 || !_members.TryGetValue(userId, out var member) || member.IsSpectator || !member.IsConnected || member.SeatIndex >= 0)
+        {
+            return false;
+        }
+
+        if (seatIndex < 0 || seatIndex >= MaxSeats || _seats[seatIndex].Occupied)
+        {
+            seatIndex = FindFirstEmptySeat();
+        }
+
+        if (seatIndex < 0)
+        {
+            return false;
+        }
+
+        TakeSeat(member, _seats[seatIndex], units, avatarId, victoryAnimId, sessionId);
+        return true;
+    }
+
+    private void TakeSeat(Member member, Player seat, long stack, string? avatarId, string? victoryAnimId, Guid? chipSessionId)
+    {
+        var seatIndex = seat.SeatIndex;
         seat.Reset();
         seat.Occupied = true;
         seat.UserId = member.UserId;
         seat.DisplayName = member.DisplayName;
-        seat.AvatarId = SanitizeToken(command.AvatarId, "avatar_default", 48);
-        seat.VictoryAnimId = SanitizeToken(command.VictoryAnimId, "victory_cheers", 48);
-        seat.Stack = buyIn;
+        seat.AvatarId = SanitizeToken(avatarId, "avatar_default", 48);
+        seat.VictoryAnimId = SanitizeToken(victoryAnimId, "victory_cheers", 48);
+        seat.Stack = stack;
+        seat.ChipSessionId = chipSessionId;
         seat.WaitingForNextHand = _street != PokerStreet.WaitingForPlayers;
         seat.HasFolded = seat.WaitingForNextHand;
         seat.LastActionLabel = seat.WaitingForNextHand ? "Aguarda próx. rodada" : "Sentou";
@@ -657,8 +775,6 @@ public sealed class PokerTableEngine : ITableGameEngine
                 : "Aguarde outro player entrar...";
             BeginHandIfReady();
         }
-
-        return new PokerCommandResult(true);
     }
 
     private PokerCommandResult ToggleShowdownReveal(Member member, bool reveal)
@@ -1324,7 +1440,7 @@ public sealed class PokerTableEngine : ITableGameEngine
             winner.Stack += _potTotal;
             winner.IsWinner = true;
             winner.FinalHandDescription = "Vencedor (todos deram Fold)";
-            _winnerSummary = winner.DisplayName + " levou " + _potTotal + " moedas (todos deram Fold)";
+            _winnerSummary = winner.DisplayName + " levou " + _potTotal + " " + CurrencyWord + " (todos deram Fold)";
             _dealerMessage = _winnerSummary;
         }
 
@@ -1332,6 +1448,7 @@ public sealed class PokerTableEngine : ITableGameEngine
         _showdownSecondsRemaining = ShowdownSeconds;
         PrepareRoundStats();
         RecordWalletSettlements();
+        RecordChipHandReport();
     }
 
     private void ResolveShowdown()
@@ -1410,7 +1527,7 @@ public sealed class PokerTableEngine : ITableGameEngine
             winnings.OrderBy(pair => pair.Key).Select(pair =>
             {
                 var seat = _seats[pair.Key];
-                return seat.DisplayName + " +" + pair.Value + " moedas (" + seat.FinalHandDescription + ")";
+                return seat.DisplayName + " +" + pair.Value + " " + CurrencyWord + " (" + seat.FinalHandDescription + ")";
             }));
         if (string.IsNullOrEmpty(_winnerSummary))
         {
@@ -1421,6 +1538,7 @@ public sealed class PokerTableEngine : ITableGameEngine
         _showdownSecondsRemaining = ShowdownSeconds;
         PrepareRoundStats();
         RecordWalletSettlements();
+        RecordChipHandReport();
     }
 
     private void PrepareRoundStats()
@@ -1687,7 +1805,16 @@ public sealed class PokerTableEngine : ITableGameEngine
 
     private void RemoveSeat(Player seat)
     {
-        if (seat.UserId is Guid userId && _members.TryGetValue(userId, out var member))
+        if (_chipTable && seat.ChipSessionId is Guid sessionId && seat.UserId is Guid chipUserId)
+        {
+            // The stack is the one of the last reported hand (stacks only change inside hands).
+            _chipEvents.Add(new ChipCashOutEvent(sessionId, chipUserId, seat.Stack <= 0 ? "Busted" : "Left"));
+            if (_members.TryGetValue(chipUserId, out var chipMember))
+            {
+                chipMember.SeatIndex = -1;
+            }
+        }
+        else if (seat.UserId is Guid userId && _members.TryGetValue(userId, out var member))
         {
             member.Wallet = member.Wallet > long.MaxValue - seat.Stack
                 ? long.MaxValue
@@ -1724,9 +1851,28 @@ public sealed class PokerTableEngine : ITableGameEngine
         return result;
     }
 
+    /// <summary>Once per finished hand of a chip table: report every chip seat's stack (the pot is already paid).</summary>
+    private void RecordChipHandReport()
+    {
+        if (!_chipTable || string.IsNullOrEmpty(_handId) || _handId == _lastReportedChipHand)
+        {
+            return;
+        }
+
+        var stacks = _seats
+            .Where(seat => seat.Occupied && seat.ChipSessionId is not null)
+            .Select(seat => (seat.ChipSessionId!.Value, Math.Max(0, seat.Stack)))
+            .ToArray();
+        _lastReportedChipHand = _handId;
+        if (stacks.Length > 0)
+        {
+            _chipEvents.Add(new ChipHandReportEvent(_handId.Length <= 64 ? _handId : _handId[..64], stacks));
+        }
+    }
+
     private void RecordWalletSettlements()
     {
-        if (_allowBots)
+        if (_allowBots || _chipTable)
         {
             return;
         }
@@ -1791,7 +1937,12 @@ public sealed class PokerTableEngine : ITableGameEngine
             GameKind = _modeSpec.GameKind,
             HandId = _handId,
             AllowBots = _allowBots,
-            IsPersistentWallet = !_allowBots,
+            IsPersistentWallet = IsPersistentWallet,
+            IsChipTable = _chipTable,
+            ChipMinBuyIn = _chipTable ? ChipMinBuyIn : 0,
+            ChipMaxBuyIn = _chipTable ? ChipMaxBuyIn : 0,
+            CurrencyKind = _chipTable ? 1 : 0,
+            CurrencyLabel = _chipTable ? "fichas" : "moedas",
             MaxSeats = MaxSeats,
             SmallBlind = _smallBlind,
             BigBlind = _bigBlind,
@@ -1816,7 +1967,7 @@ public sealed class PokerTableEngine : ITableGameEngine
             SpectatorCount = _members.Values.Count(memberInfo => memberInfo.IsConnected && memberInfo.IsSpectator),
             LocalPlayerSeated = localSeat is not null,
             LocalSeatIndex = localSeatIndex,
-            LocalWalletBalance = member?.Wallet ?? 0,
+            LocalWalletBalance = _chipTable ? 0 : member?.Wallet ?? 0,
             Street = (int)_street,
             DealerSeat = _dealerSeat,
             SmallBlindSeat = _smallBlindSeat,
@@ -2149,6 +2300,7 @@ public sealed class PokerTableEngine : ITableGameEngine
         public string VictoryAnimId { get; set; } = string.Empty;
         public bool Occupied { get; set; }
         public bool IsBot { get; set; }
+        public Guid? ChipSessionId { get; set; }
         public long Stack { get; set; }
         public long HandStartStack { get; set; }
         public long CurrentBet { get; set; }
@@ -2177,6 +2329,7 @@ public sealed class PokerTableEngine : ITableGameEngine
             VictoryAnimId = string.Empty;
             Occupied = false;
             IsBot = false;
+            ChipSessionId = null;
             Stack = 0;
             HandStartStack = 0;
             CurrentBet = 0;

@@ -249,6 +249,37 @@ public sealed class CoopLobbyServiceTests
     }
 
     [TestMethod]
+    public void ChipTable_DoesNotSeatTheCreator_AndStaysOpenWhileEmpty()
+    {
+        var timeProvider = new AdjustableTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var service = CreateService(timeProvider);
+        var staffId = Guid.NewGuid();
+
+        var created = service.Create(staffId, "Staff", "Torneio de sexta", gameMode: "poker", allowBots: true, chipTable: true);
+        timeProvider.Advance(TimeSpan.FromHours(2));
+        var listed = service.List().Single();
+
+        Assert.AreEqual(CoopLobbyOperationStatus.Success, created.Status);
+        Assert.IsTrue(listed.IsChipTable);
+        Assert.IsFalse(listed.AllowBots);
+        Assert.AreEqual(0, listed.PlayerCount);
+        Assert.IsTrue(service.IsChipTable(created.Lobby!.LobbyId));
+        Assert.AreEqual(CoopLobbyOperationStatus.Success, service.Create(staffId, "Staff", "Outra mesa").Status);
+    }
+
+    [TestMethod]
+    public void ChipTable_IsOnlyForPokerVariants()
+    {
+        var service = CreateService(new AdjustableTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+
+        var truco = service.Create(Guid.NewGuid(), "Staff", "Mesa de truco", gameMode: "truco", chipTable: true);
+        var omaha = service.Create(Guid.NewGuid(), "Staff", "Mesa de omaha", gameMode: "omaha", chipTable: true);
+
+        Assert.AreEqual(CoopLobbyOperationStatus.UnsupportedGameMode, truco.Status);
+        Assert.AreEqual(CoopLobbyOperationStatus.Success, omaha.Status);
+    }
+
+    [TestMethod]
     public void Close_RemovesRoomEvenWithMembersStillHeartbeating()
     {
         var service = CreateService(new AdjustableTimeProvider(

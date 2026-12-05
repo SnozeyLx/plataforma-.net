@@ -157,6 +157,114 @@ public sealed class PlatformTokenValidator : IPlatformTokenValidator
         return body?.Coins;
     }
 
+    /// <inheritdoc />
+    public async Task<bool> CanHostChipTablesAsync(string accessToken, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/auth/me");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            return false;
+        }
+
+        var profile = await response.Content.ReadFromJsonAsync<CurrentUserResponse>(cancellationToken);
+        return profile is not null && (profile.IsAdmin || profile.IsStudioMember);
+    }
+
+    /// <inheritdoc />
+    public async Task<ChipBuyInResult> ChipBuyInAsync(
+        string tableKey,
+        Guid userId,
+        IReadOnlyList<ChipCount> chips,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(_internalWalletKey))
+        {
+            return new ChipBuyInResult(false, Guid.Empty, 0, "Mesas de fichas indisponíveis no momento.");
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/internal/chip-tables/{Uri.EscapeDataString(tableKey)}/sessions");
+        request.Headers.Add(InternalWalletHeader, _internalWalletKey);
+        request.Content = JsonContent.Create(new ChipBuyInBody(userId, "poker-party", chips));
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        if (response.IsSuccessStatusCode)
+        {
+            var session = await response.Content.ReadFromJsonAsync<ChipSessionBody>(cancellationToken);
+            return session is null
+                ? new ChipBuyInResult(false, Guid.Empty, 0, "Resposta inválida da plataforma.")
+                : new ChipBuyInResult(true, session.SessionId, session.BuyInUnits, null);
+        }
+
+        string? detail = null;
+        try
+        {
+            detail = (await response.Content.ReadFromJsonAsync<ProblemBody>(cancellationToken))?.Detail;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+        }
+
+        return new ChipBuyInResult(false, Guid.Empty, 0, detail ?? "Não foi possível levar essas fichas para a mesa.");
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> ChipSettleHandAsync(
+        string tableKey,
+        string handKey,
+        IReadOnlyList<(Guid SessionId, long StackUnits)> stacks,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(_internalWalletKey))
+        {
+            return false;
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/internal/chip-tables/{Uri.EscapeDataString(tableKey)}/hands");
+        request.Headers.Add(InternalWalletHeader, _internalWalletKey);
+        request.Content = JsonContent.Create(new ChipHandBody(handKey, stacks.Select(stack => new ChipStackBody(stack.SessionId, stack.StackUnits)).ToArray()));
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        if ((int)response.StatusCode is >= 400 and < 500)
+        {
+            // The platform refused the report (e.g. the table total changed): retrying cannot help.
+            throw new InvalidOperationException(
+                $"Chip hand {handKey} rejected ({(int)response.StatusCode}): {await response.Content.ReadAsStringAsync(cancellationToken)}");
+        }
+
+        return response.IsSuccessStatusCode;
+    }
+
+    /// <inheritdoc />
+    public async Task ChipHeartbeatAsync(string tableKey, IReadOnlyList<Guid> sessionIds, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(_internalWalletKey) || sessionIds.Count == 0)
+        {
+            return;
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/internal/chip-tables/{Uri.EscapeDataString(tableKey)}/heartbeat");
+        request.Headers.Add(InternalWalletHeader, _internalWalletKey);
+        request.Content = JsonContent.Create(new ChipHeartbeatBody(sessionIds));
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> ChipCashOutAsync(Guid sessionId, string reason, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(_internalWalletKey))
+        {
+            return false;
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/internal/chip-tables/sessions/{sessionId:D}/cash-out");
+        request.Headers.Add(InternalWalletHeader, _internalWalletKey);
+        request.Content = JsonContent.Create(new ChipCashOutBody(reason));
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+
+        // 409: already closed (a retry, or the platform sweeper got there first).
+        return response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.Conflict;
+    }
+
     private static string? ResolveInternalWalletKey(string? configuredKey, string? signingKeyBase64)
     {
         if (!string.IsNullOrWhiteSpace(configuredKey))
@@ -208,7 +316,21 @@ public sealed class PlatformTokenValidator : IPlatformTokenValidator
         }
     }
 
-    private sealed record CurrentUserResponse(Guid UserId, string Email, string? PlayerName);
+    private sealed record CurrentUserResponse(Guid UserId, string Email, string? PlayerName, bool IsAdmin = false, bool IsStudioMember = false);
+
+    private sealed record ChipBuyInBody(Guid UserId, string GameSlug, IReadOnlyList<ChipCount> Chips);
+
+    private sealed record ChipSessionBody(Guid SessionId, long BuyInUnits);
+
+    private sealed record ChipStackBody(Guid SessionId, long StackUnits);
+
+    private sealed record ChipHandBody(string HandKey, IReadOnlyList<ChipStackBody> Stacks);
+
+    private sealed record ChipHeartbeatBody(IReadOnlyList<Guid> SessionIds);
+
+    private sealed record ChipCashOutBody(string Reason);
+
+    private sealed record ProblemBody(string? Title, string? Detail);
 
     private sealed record WalletCoinsResponse(long Coins);
 

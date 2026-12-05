@@ -45,6 +45,16 @@ public static class CoopLobbyEndpoints
             .Produces(StatusCodes.Status401Unauthorized)
             .Produces(StatusCodes.Status404NotFound);
 
+        group.MapDelete("/{lobbyId:guid}", CloseChipTableAsync)
+            .WithName("CloseCoopChipTable")
+            .WithSummary("Close an empty chip table (platform staff and studios)")
+            .RequireRateLimiting("matchmaking-write")
+            .Produces(StatusCodes.Status204NoContent)
+            .Produces(StatusCodes.Status401Unauthorized)
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound)
+            .Produces(StatusCodes.Status409Conflict);
+
         group.MapPost("/{lobbyId:guid}/members", JoinAsync)
             .WithName("JoinCoopLobby")
             .WithSummary("Join a room as a player or spectator")
@@ -139,6 +149,14 @@ public static class CoopLobbyEndpoints
             return TypedResults.Forbid();
         }
 
+        var chipTable = request?.ChipTable ?? false;
+        if (chipTable && !await tokenValidator.CanHostChipTablesAsync(auth.AccessToken, cancellationToken))
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "Only the platform staff and studios can open chip tables.");
+        }
+
         var result = lobbyService.Create(
             auth.Player.UserId,
             auth.Player.PlayerName,
@@ -146,7 +164,8 @@ public static class CoopLobbyEndpoints
             request?.IsPrivate ?? false,
             request?.Password,
             request?.GameMode ?? "poker",
-            request?.AllowBots ?? false);
+            request?.AllowBots ?? false,
+            chipTable);
         return result.Status switch
         {
             CoopLobbyOperationStatus.Success => TypedResults.Created(
@@ -288,7 +307,7 @@ public static class CoopLobbyEndpoints
 
         var isSpectator = string.Equals(lobby.MyRole, "spectator", StringComparison.Ordinal);
         long startingCoins = TableGameSupport.DefaultStarterCoins;
-        if (!isSpectator && !lobby.AllowBots && CardGameModeCatalog.IsSupported(lobby.GameMode))
+        if (!isSpectator && !lobby.AllowBots && !lobby.IsChipTable && CardGameModeCatalog.IsSupported(lobby.GameMode))
         {
             startingCoins = await tokenValidator.GetPokerWalletBalanceAsync(
                 auth.Player.UserId,
@@ -387,12 +406,49 @@ public static class CoopLobbyEndpoints
         return false;
     }
 
+    private static async Task<IResult> CloseChipTableAsync(
+        Guid lobbyId,
+        HttpContext context,
+        IPlatformTokenValidator tokenValidator,
+        ICoopLobbyService lobbyService,
+        CancellationToken cancellationToken)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        var auth = await GameEndpointAuthorization.AuthenticateAsync(context, tokenValidator, cancellationToken);
+        if (auth is null)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        var lobby = lobbyService.Get(lobbyId, auth.Player.UserId);
+        if (lobby is null || !lobby.IsChipTable)
+        {
+            return TypedResults.NotFound();
+        }
+
+        if (!await tokenValidator.CanHostChipTablesAsync(auth.AccessToken, cancellationToken))
+        {
+            return TypedResults.Forbid();
+        }
+
+        if (lobby.SeatedCount > 0)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "Players are still seated: wait until everyone leaves the table.");
+        }
+
+        lobbyService.Close(lobbyId);
+        return TypedResults.NoContent();
+    }
+
     public sealed record CreateCoopLobbyRequest(
         string? Name,
         bool IsPrivate = false,
         string? Password = null,
         string? GameMode = "poker",
-        bool AllowBots = false);
+        bool AllowBots = false,
+        bool ChipTable = false);
 
     public sealed record JoinCoopLobbyRequest(string? Role, string? Password = null);
 }

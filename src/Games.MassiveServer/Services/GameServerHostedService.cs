@@ -57,6 +57,11 @@ public sealed class GameServerHostedService : BackgroundService
     private readonly IPlatformTokenValidator? _tokenValidator;
     private readonly ICoopLobbyService? _lobbyService;
     private readonly ConcurrentQueue<Action> _mainLoopActions = new();
+
+    /// <summary>Per chip table: the platform calls run one after another, in the order the table produced them.</summary>
+    private readonly Dictionary<string, Task> _chipQueues = [];
+    private static readonly TimeSpan ChipHeartbeatInterval = TimeSpan.FromMinutes(2);
+    private static readonly int[] ChipFaceValues = [1, 5, 10, 25, 50];
     private readonly ILogger<GameServerHostedService> _logger;
     private readonly GameServerOptions _options;
     private long _lastPokerTickMs;
@@ -687,7 +692,8 @@ public sealed class GameServerHostedService : BackgroundService
             room.TableEngine ??= CreateTableEngine(
                 session.Connection.MatchId,
                 session.Connection.AllowBots,
-                session.Connection.GameCode);
+                session.Connection.GameCode,
+                session.Connection.LobbyId is Guid lobbyId && _lobbyService?.IsChipTable(lobbyId) == true);
             room.TableEngine.AddMember(
                 session.Connection.UserId,
                 session.DisplayName,
@@ -1113,6 +1119,13 @@ public sealed class GameServerHostedService : BackgroundService
                 return;
             }
 
+            if (room.TableEngine is PokerTableEngine { IsChipTable: true } chipEngine
+                && command.Type.Equals("sit", StringComparison.OrdinalIgnoreCase))
+            {
+                HandleChipSit(sender, room, chipEngine, command);
+                return;
+            }
+
             var result = room.TableEngine!.HandleCommand(sender.Connection.UserId, command);
             if (result.DirectMessage is { Length: > 0 } directMessage)
             {
@@ -1181,6 +1194,22 @@ public sealed class GameServerHostedService : BackgroundService
 
     private void FlushPokerWalletSettlements(ITableGameEngine? tableEngine)
     {
+        if (tableEngine is PokerTableEngine { IsChipTable: true } chipEngine)
+        {
+            var events = chipEngine.DrainChipEvents();
+            foreach (var chipEvent in events)
+            {
+                EnqueueChipCall(chipEngine.ChipTableKey, chipEvent switch
+                {
+                    ChipHandReportEvent report => validator => SettleChipHandAsync(validator, chipEngine.ChipTableKey, report),
+                    ChipCashOutEvent cashOut => validator => CashOutChipSessionAsync(validator, cashOut.SessionId, cashOut.Reason),
+                    _ => _ => Task.CompletedTask
+                });
+            }
+
+            return;
+        }
+
         if (tableEngine is null || _tokenValidator is null || !tableEngine.IsPersistentWallet)
         {
             tableEngine?.DrainPendingWalletSettlements();
@@ -1233,6 +1262,18 @@ public sealed class GameServerHostedService : BackgroundService
             if (engine is null)
             {
                 continue;
+            }
+
+            if (engine is PokerTableEngine { IsChipTable: true } chipTableEngine
+                && DateTimeOffset.UtcNow - room.LastChipHeartbeatAt >= ChipHeartbeatInterval)
+            {
+                room.LastChipHeartbeatAt = DateTimeOffset.UtcNow;
+                var sessionIds = chipTableEngine.ChipSessionIds;
+                if (sessionIds.Count > 0)
+                {
+                    var tableKey = chipTableEngine.ChipTableKey;
+                    EnqueueChipCall(tableKey, validator => validator.ChipHeartbeatAsync(tableKey, sessionIds, CancellationToken.None));
+                }
             }
 
             if (engine.RankedSwitchAwaitingBalances && !room.RankedBalanceFetchInFlight)
@@ -1301,9 +1342,194 @@ public sealed class GameServerHostedService : BackgroundService
     private static bool IsCardTableGame(string? gameCode) =>
         CardGameModeCatalog.IsSupported(gameCode);
 
-    private static ITableGameEngine CreateTableEngine(Guid matchId, bool allowBots, string? gameCode)
+    /// <summary>
+    /// Sitting at a chip table: validate the chosen chips, lock them at the platform (async), then seat the player
+    /// on the main loop. If the seat was taken meanwhile, the session is paid straight back.
+    /// </summary>
+    private void HandleChipSit(PlayerSession sender, MatchRoom room, PokerTableEngine engine, PokerClientCommand command)
+    {
+        var userId = sender.Connection.UserId;
+        if (sender.Connection.IsSpectator)
+        {
+            SendServerGameData(sender, TableGameSupport.CreateDirectStatus("Observadores não podem sentar à mesa."));
+            return;
+        }
+
+        if (engine.IsSeated(userId) || room.PendingChipSits.Contains(userId))
+        {
+            SendServerGameData(sender, TableGameSupport.CreateDirectStatus("Você já está sentado (ou sentando) nesta mesa."));
+            return;
+        }
+
+        var chips = (command.Chips ?? [])
+            .Where(chip => chip.Count > 0)
+            .GroupBy(chip => chip.FaceValue)
+            .Select(group => new ChipCount(group.Key, group.Sum(chip => chip.Count)))
+            .ToArray();
+        var units = chips.Sum(chip => (long)chip.FaceValue * chip.Count);
+        if (chips.Length == 0 || chips.Any(chip => !ChipFaceValues.Contains(chip.FaceValue) || chip.Count > 500))
+        {
+            SendServerGameData(sender, TableGameSupport.CreateDirectStatus("Escolha as fichas que vai levar para a mesa."));
+            return;
+        }
+
+        if (units < PokerTableEngine.ChipMinBuyIn || units > PokerTableEngine.ChipMaxBuyIn)
+        {
+            SendServerGameData(sender, TableGameSupport.CreateDirectStatus(
+                $"Leve entre {PokerTableEngine.ChipMinBuyIn} e {PokerTableEngine.ChipMaxBuyIn} em fichas (você escolheu {units})."));
+            return;
+        }
+
+        var validator = _tokenValidator;
+        if (validator is null)
+        {
+            SendServerGameData(sender, TableGameSupport.CreateDirectStatus("Mesas de fichas indisponíveis neste servidor."));
+            return;
+        }
+
+        room.PendingChipSits.Add(userId);
+        var tableKey = engine.ChipTableKey;
+        var seatIndex = command.SeatIndex;
+        var avatarId = command.AvatarId;
+        var victoryAnimId = command.VictoryAnimId;
+        _ = Task.Run(async () =>
+        {
+            ChipBuyInResult result;
+            try
+            {
+                result = await validator.ChipBuyInAsync(tableKey, userId, chips, CancellationToken.None);
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(exception, "Chip buy-in failed for {UserId} at {TableKey}.", userId, tableKey);
+                result = new ChipBuyInResult(false, Guid.Empty, 0, "Não foi possível falar com a plataforma. Tente de novo.");
+            }
+
+            _mainLoopActions.Enqueue(() =>
+            {
+                room.PendingChipSits.Remove(userId);
+                var target = room.JoinedSessions.FirstOrDefault(session => session.Connection.UserId == userId);
+                if (!result.Success)
+                {
+                    if (target is not null)
+                    {
+                        SendServerGameData(target, TableGameSupport.CreateDirectStatus(result.Error ?? "Não foi possível sentar com essas fichas."));
+                    }
+
+                    return;
+                }
+
+                if (!engine.SeatWithChips(userId, seatIndex, result.SessionId, result.Units, avatarId, victoryAnimId))
+                {
+                    EnqueueChipCall(tableKey, chipValidator => CashOutChipSessionAsync(chipValidator, result.SessionId, "SeatUnavailable"));
+                    if (target is not null)
+                    {
+                        SendServerGameData(target, TableGameSupport.CreateDirectStatus("Não havia cadeira livre; suas fichas voltaram para o inventário."));
+                    }
+
+                    return;
+                }
+
+                BroadcastPokerSnapshots(room);
+                FlushPokerWalletSettlements(engine);
+            });
+        });
+    }
+
+    /// <summary>Chains a platform call after the previous ones of the same chip table.</summary>
+    private void EnqueueChipCall(string tableKey, Func<IPlatformTokenValidator, Task> call)
+    {
+        var validator = _tokenValidator;
+        if (validator is null)
+        {
+            return;
+        }
+
+        var previous = _chipQueues.TryGetValue(tableKey, out var tail) ? tail : Task.CompletedTask;
+        var next = previous.ContinueWith(
+            async _ =>
+            {
+                try
+                {
+                    await call(validator);
+                }
+                catch (Exception exception)
+                {
+                    _logger.LogError(exception, "Chip table call failed for table {TableKey}.", tableKey);
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.None,
+            TaskScheduler.Default).Unwrap();
+        _chipQueues[tableKey] = next;
+        if (previous.IsCompleted && _chipQueues.Count > 256)
+        {
+            foreach (var key in _chipQueues.Where(entry => entry.Value.IsCompleted && entry.Key != tableKey).Select(entry => entry.Key).ToArray())
+            {
+                _chipQueues.Remove(key);
+            }
+        }
+    }
+
+    /// <summary>Reports a finished hand, retrying for about a minute: a later cash-out must see these stacks.</summary>
+    private async Task SettleChipHandAsync(IPlatformTokenValidator validator, string tableKey, ChipHandReportEvent report)
+    {
+        for (var attempt = 0; attempt < 6; attempt++)
+        {
+            try
+            {
+                if (await validator.ChipSettleHandAsync(tableKey, report.HandKey, report.Stacks, CancellationToken.None))
+                {
+                    return;
+                }
+            }
+            catch (InvalidOperationException exception)
+            {
+                _logger.LogError(exception, "Chip hand {HandKey} at {TableKey} was refused by the platform; stacks: {Stacks}.", report.HandKey, tableKey, report.Stacks);
+                return;
+            }
+            catch (Exception exception) when (attempt < 5)
+            {
+                _logger.LogWarning(exception, "Chip hand {HandKey} at {TableKey}: attempt {Attempt} failed.", report.HandKey, tableKey, attempt + 1);
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(2 << attempt));
+        }
+
+        _logger.LogError("Chip hand {HandKey} at {TableKey} could not be settled; stacks: {Stacks}.", report.HandKey, tableKey, report.Stacks);
+    }
+
+    private async Task CashOutChipSessionAsync(IPlatformTokenValidator validator, Guid sessionId, string reason)
+    {
+        for (var attempt = 0; attempt < 6; attempt++)
+        {
+            try
+            {
+                if (await validator.ChipCashOutAsync(sessionId, reason, CancellationToken.None))
+                {
+                    return;
+                }
+            }
+            catch (Exception exception) when (attempt < 5)
+            {
+                _logger.LogWarning(exception, "Chip cash-out {SessionId}: attempt {Attempt} failed.", sessionId, attempt + 1);
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(2 << attempt));
+        }
+
+        // The platform sweeper pays it back after 10 minutes without heartbeats.
+        _logger.LogError("Chip session {SessionId} could not be cashed out now; the platform sweeper will pay it.", sessionId);
+    }
+
+    private static ITableGameEngine CreateTableEngine(Guid matchId, bool allowBots, string? gameCode, bool chipTable = false)
     {
         CardGameModeCatalog.TryNormalize(gameCode, out var spec);
+        if (chipTable && spec.GameKind <= CardGameModeCatalog.ShortDeck.GameKind)
+        {
+            return new PokerTableEngine(matchId, allowBots: false, spec.Code, chipTable: true);
+        }
+
         if (spec.Code == CardGameModeCatalog.Blackjack.Code)
         {
             return new BlackjackTableEngine(matchId, allowBots);
@@ -1448,9 +1674,22 @@ public sealed class GameServerHostedService : BackgroundService
         {
             // Nobody has been connected to this table for a while: close the room itself too, so it never lingers
             // in the room list even if a stale client keeps its lobby membership alive.
-            if (_rooms.Remove(matchId, out var removedRoom) && removedRoom.LobbyId is Guid removedLobbyId)
+            if (_rooms.Remove(matchId, out var removedRoom))
             {
-                _lobbyService?.Close(removedLobbyId);
+                if (removedRoom.TableEngine is PokerTableEngine { IsChipTable: true } removedChipEngine)
+                {
+                    // Normally nobody is seated by now (disconnect grace ends first), but never leave chips in play.
+                    foreach (var sessionId in removedChipEngine.ChipSessionIds)
+                    {
+                        EnqueueChipCall(removedChipEngine.ChipTableKey, validator => CashOutChipSessionAsync(validator, sessionId, "TableClosed"));
+                    }
+                }
+
+                // Staff-created chip tables stay listed until staff close them.
+                if (removedRoom.LobbyId is Guid removedLobbyId && _lobbyService?.IsChipTable(removedLobbyId) != true)
+                {
+                    _lobbyService?.Close(removedLobbyId);
+                }
             }
         }
 
@@ -1644,6 +1883,11 @@ public sealed class GameServerHostedService : BackgroundService
         public bool IsLobbyMatch => LobbyId is not null;
 
         public bool RankedBalanceFetchInFlight { get; set; }
+
+        /// <summary>Players whose chips are being locked at the platform right now.</summary>
+        public HashSet<Guid> PendingChipSits { get; } = [];
+
+        public DateTimeOffset LastChipHeartbeatAt { get; set; } = DateTimeOffset.UtcNow;
 
         public (int SeatedCount, int SeatedHumanCount, bool AllowBots)? PublishedTableState { get; set; }
 

@@ -15,7 +15,8 @@ public enum CoopLobbyOperationStatus
     NotFound,
     AlreadyInLobby,
     RoleCapacityReached,
-    ServiceCapacityReached
+    ServiceCapacityReached,
+    Forbidden
 }
 
 public sealed record CoopLobbyOperationResult(
@@ -38,7 +39,8 @@ public sealed record CoopLobbySummaryResponse(
     string GameMode,
     bool AllowBots,
     int SeatedCount = 0,
-    int WatchingCount = 0);
+    int WatchingCount = 0,
+    bool IsChipTable = false);
 
 public sealed record CoopLobbyMemberResponse(
     string Name,
@@ -60,7 +62,8 @@ public sealed record CoopLobbyResponse(
     string GameMode,
     bool AllowBots,
     int SeatedCount = 0,
-    int WatchingCount = 0);
+    int WatchingCount = 0,
+    bool IsChipTable = false);
 
 public sealed record CoopGameModeOptionResponse(
     string Code,

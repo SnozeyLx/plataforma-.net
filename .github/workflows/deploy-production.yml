@@ -1,5 +1,8 @@
 name: Deploy platform production
 
+# Images are built here (GitHub runners) and published to GHCR; the production server only pulls and restarts
+# the services that changed. Nothing is compiled on the server.
+
 on:
   push:
     branches:
@@ -8,18 +11,14 @@ on:
       - ".github/workflows/deploy-production.yml"
       - "Directory.Build.props"
       - "docker-compose.yml"
-      - "src/Plataforma.AuthApi/**"
-      - "src/Plataforma.Core/**"
-      - "src/Plataforma.Database/**"
-      - "src/Games.MassiveServer/**"
-      - "src/Games.CoopServer/**"
+      - "src/**"
       - "tests/Games.MassiveServer.Tests/**"
       - "tests/Plataforma.AuthApi.Tests/**"
       - "web/plataforma-web/**"
   workflow_dispatch:
     inputs:
       deploy_platform:
-        description: "Deploy mysql, auth-api, and web"
+        description: "Deploy auth-api (with migrations) and web"
         required: true
         type: boolean
         default: true
@@ -43,8 +42,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      deploy_platform: ${{ steps.changes.outputs.deploy_platform }}
-      deploy_gameservers: ${{ steps.changes.outputs.deploy_gameservers }}
+      services: ${{ steps.changes.outputs.services }}
+      restart_mysql: ${{ steps.changes.outputs.restart_mysql }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -78,52 +77,123 @@ jobs:
           npx tsc --noEmit
           npm run lint
 
-      - name: Detect changed targets
+      - name: Detect changed services
         id: changes
         shell: bash
         run: |
           set -euo pipefail
+          declare -A selected=()
+          add() { for s in "$@"; do selected[$s]=1; done; }
+          restart_mysql=false
+
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            echo "deploy_platform=${{ inputs.deploy_platform }}" >> "$GITHUB_OUTPUT"
-            echo "deploy_gameservers=${{ inputs.deploy_gameservers }}" >> "$GITHUB_OUTPUT"
-            exit 0
+            if [[ "${{ inputs.deploy_platform }}" == "true" ]]; then add migrations auth-api web; fi
+            if [[ "${{ inputs.deploy_gameservers }}" == "true" ]]; then add massive-server coop-server; fi
+          else
+            before="${{ github.event.before }}"
+            if [[ -z "$before" || "$before" == "0000000000000000000000000000000000000000" ]] || ! git rev-parse --verify "${before}^{commit}" >/dev/null 2>&1; then
+              changed_files=".github/workflows/deploy-production.yml"
+            else
+              changed_files="$(git diff --name-only "$before" "${{ github.sha }}")"
+            fi
+            echo "Changed files:"
+            printf '%s\n' "$changed_files"
+
+            while IFS= read -r file; do
+              case "$file" in
+                .github/workflows/deploy-production.yml|Directory.Build.props)
+                  add migrations auth-api web massive-server coop-server ;;
+                docker-compose.yml)
+                  add migrations auth-api web massive-server coop-server; restart_mysql=true ;;
+                src/Plataforma.Core/*|src/Plataforma.ApiDocs/*)
+                  add migrations auth-api massive-server coop-server ;;
+                src/Plataforma.Database/*)
+                  add migrations auth-api ;;
+                src/Plataforma.AuthApi/*)
+                  add auth-api ;;
+                src/Games.MassiveServer/*)
+                  add massive-server coop-server ;;
+                src/Games.CoopServer/*)
+                  add coop-server ;;
+                web/plataforma-web/*)
+                  add web ;;
+              esac
+            done <<< "$changed_files"
           fi
 
-          before="${{ github.event.before }}"
-          if [[ -z "$before" || "$before" == "0000000000000000000000000000000000000000" ]] || ! git rev-parse --verify "${before}^{commit}" >/dev/null 2>&1; then
-            echo "deploy_platform=true" >> "$GITHUB_OUTPUT"
-            echo "deploy_gameservers=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          services="$(printf '%s\n' "${!selected[@]}" | sort | jq -R . | jq -sc .)"
+          echo "Services to publish: $services"
+          echo "services=$services" >> "$GITHUB_OUTPUT"
+          echo "restart_mysql=$restart_mysql" >> "$GITHUB_OUTPUT"
 
-          changed_files="$(git diff --name-only "$before" "${{ github.sha }}")"
-          echo "Changed files:"
-          printf '%s\n' "$changed_files"
+  images:
+    name: Publish ${{ matrix.service }} image
+    needs: verify
+    if: needs.verify.outputs.services != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        service: ${{ fromJson(needs.verify.outputs.services) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-          deploy_platform=false
-          deploy_gameservers=false
+      - name: Resolve Dockerfile and image name
+        id: target
+        shell: bash
+        run: |
+          case "${{ matrix.service }}" in
+            migrations) dockerfile=src/Plataforma.AuthApi/Dockerfile.migrations ;;
+            auth-api) dockerfile=src/Plataforma.AuthApi/Dockerfile ;;
+            massive-server) dockerfile=src/Games.MassiveServer/Dockerfile ;;
+            coop-server) dockerfile=src/Games.CoopServer/Dockerfile ;;
+            web) dockerfile=web/plataforma-web/Dockerfile ;;
+            *) echo "Unknown service ${{ matrix.service }}" >&2; exit 1 ;;
+          esac
+          owner="$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          echo "dockerfile=$dockerfile" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/$owner/plataforma-${{ matrix.service }}" >> "$GITHUB_OUTPUT"
 
-          if printf '%s\n' "$changed_files" | grep -qE '^(\.github/workflows/deploy-production\.yml|Directory\.Build\.props|docker-compose\.yml|src/Plataforma\.AuthApi/|src/Plataforma\.Core/|src/Plataforma\.Database/|web/plataforma-web/)'; then
-            deploy_platform=true
-          fi
+      - uses: docker/setup-buildx-action@v3
 
-          if printf '%s\n' "$changed_files" | grep -qE '^(\.github/workflows/deploy-production\.yml|Directory\.Build\.props|docker-compose\.yml|src/Plataforma\.Core/|src/Games\.MassiveServer/|src/Games\.CoopServer/)'; then
-            deploy_gameservers=true
-          fi
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-          echo "deploy_platform=$deploy_platform" >> "$GITHUB_OUTPUT"
-          echo "deploy_gameservers=$deploy_gameservers" >> "$GITHUB_OUTPUT"
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ steps.target.outputs.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.target.outputs.image }}:main
+            ${{ steps.target.outputs.image }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
   deploy:
     name: Deploy updated services on production server
-    needs: verify
-    if: |
-      github.ref == 'refs/heads/main' &&
-      (needs.verify.outputs.deploy_platform == 'true' || needs.verify.outputs.deploy_gameservers == 'true')
+    needs: [verify, images]
+    if: needs.verify.outputs.services != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
     steps:
-      - name: Deploy selected services via SSH
+      - name: Pull and restart services via SSH
         shell: bash
         env:
           PLATFORM_DEPLOY_HOST: ${{ vars.PLATFORM_DEPLOY_HOST }}
@@ -132,8 +202,9 @@ jobs:
           PLATFORM_DEPLOY_PATH: ${{ vars.PLATFORM_DEPLOY_PATH }}
           PLATFORM_DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.PLATFORM_DEPLOY_SSH_PRIVATE_KEY }}
           PLATFORM_DEPLOY_KNOWN_HOSTS: ${{ secrets.PLATFORM_DEPLOY_KNOWN_HOSTS }}
-          DEPLOY_PLATFORM: ${{ needs.verify.outputs.deploy_platform }}
-          DEPLOY_GAMESERVERS: ${{ needs.verify.outputs.deploy_gameservers }}
+          SERVICES_JSON: ${{ needs.verify.outputs.services }}
+          RESTART_MYSQL: ${{ needs.verify.outputs.restart_mysql }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
 
@@ -150,20 +221,11 @@ jobs:
             fi
           done
 
-          services=()
-          if [[ "$DEPLOY_PLATFORM" == "true" ]]; then
-            services+=(mysql auth-api web)
-          fi
-          if [[ "$DEPLOY_GAMESERVERS" == "true" ]]; then
-            services+=(massive-server coop-server)
-          fi
+          services="$(jq -r 'join(" ")' <<< "$SERVICES_JSON")"
+          if [[ "$RESTART_MYSQL" == "true" ]]; then services="mysql $services"; fi
+          echo "Services to update: $services"
 
-          if [[ "${#services[@]}" -eq 0 ]]; then
-            echo "No services selected for deploy."
-            exit 0
-          fi
-
-          echo "Services to update: ${services[*]}"
+          owner="$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
 
           install -m 700 -d "$HOME/.ssh"
           printf '%s\n' "$PLATFORM_DEPLOY_SSH_PRIVATE_KEY" > "$HOME/.ssh/platform_deploy_key"
@@ -172,15 +234,12 @@ jobs:
           ssh-keygen -y -f "$HOME/.ssh/platform_deploy_key" >/dev/null
 
           deploy_path_b64="$(printf '%s' "$PLATFORM_DEPLOY_PATH" | base64 --wrap=0)"
-          services_str="${services[*]}"
-          ssh \
-            -i "$HOME/.ssh/platform_deploy_key" \
-            -p "$PLATFORM_DEPLOY_PORT" \
-            -o BatchMode=yes \
-            -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
-            "$PLATFORM_DEPLOY_USER@$PLATFORM_DEPLOY_HOST" \
-            "PLATFORM_DEPLOY_PATH_B64=$deploy_path_b64 SERVICES_TO_DEPLOY='$services_str' bash -l" <<'REMOTE'
+
+          # The short-lived GHCR token goes through stdin (never on a command line): the remote script's first
+          # line reads it. It is only valid while this job runs and lives in a temporary Docker config.
+          {
+            printf 'read -r GHCR_TOKEN\n%s\n' "$GHCR_TOKEN"
+            cat <<'REMOTE'
           set -euo pipefail
 
           deploy_path="$(printf '%s' "$PLATFORM_DEPLOY_PATH_B64" | base64 --decode)"
@@ -195,10 +254,37 @@ jobs:
             echo "Missing .env.production in the production checkout." >&2
             exit 1
           }
-          docker compose --env-file .env.production config --quiet
 
+          export PLATFORM_IMAGE_PREFIX="ghcr.io/$IMAGE_OWNER/plataforma"
+          export PLATFORM_IMAGE_TAG="main"
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$IMAGE_OWNER" --password-stdin >/dev/null
+          unset GHCR_TOKEN
+
+          docker compose --env-file .env.production config --quiet
           read -r -a service_array <<< "$SERVICES_TO_DEPLOY"
-          docker compose --env-file .env.production up --build -d "${service_array[@]}"
+          pull_targets=()
+          for s in "${service_array[@]}"; do if [[ "$s" != "mysql" ]]; then pull_targets+=("$s"); fi; done
+          if [[ "${#pull_targets[@]}" -gt 0 ]]; then
+            docker compose --env-file .env.production pull "${pull_targets[@]}"
+          fi
+
+          # migrations runs (and must succeed) before auth-api starts, via depends_on.
+          up_targets=()
+          for s in "${service_array[@]}"; do if [[ "$s" != "migrations" ]]; then up_targets+=("$s"); fi; done
+          docker compose --env-file .env.production up -d --no-build "${up_targets[@]}"
           docker compose --env-file .env.production ps
-          docker image prune -f
+
+          # Keep a week of old images for manual rollback (PLATFORM_IMAGE_TAG=<commit sha>).
+          docker image prune -af --filter "until=168h"
+          docker builder prune -af >/dev/null 2>&1 || true
           REMOTE
+          } | ssh \
+            -i "$HOME/.ssh/platform_deploy_key" \
+            -p "$PLATFORM_DEPLOY_PORT" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            "$PLATFORM_DEPLOY_USER@$PLATFORM_DEPLOY_HOST" \
+            "PLATFORM_DEPLOY_PATH_B64=$deploy_path_b64 SERVICES_TO_DEPLOY='$services' IMAGE_OWNER='$owner' bash -l"

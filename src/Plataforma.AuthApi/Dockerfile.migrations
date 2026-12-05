@@ -1,11 +1,37 @@
-FROM mcr.microsoft.com/dotnet/sdk:10.0
+# syntax=docker/dockerfile:1
+# Builds an EF Core migration bundle: a single self-contained executable that applies pending migrations.
+# The final image carries only that file (no SDK), instead of the ~2 GB SDK image.
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /source
-COPY . .
 RUN dotnet tool install --global dotnet-ef --version 10.0.12
-RUN dotnet restore src/Plataforma.AuthApi/Plataforma.AuthApi.csproj
 ENV PATH="${PATH}:/root/.dotnet/tools"
-ENTRYPOINT ["dotnet", "ef"]
-CMD ["database", "update", \
-    "--project", "src/Plataforma.Database/Plataforma.Database.csproj", \
-    "--startup-project", "src/Plataforma.AuthApi/Plataforma.AuthApi.csproj", \
-    "--context", "Plataforma.Database.PlatformDbContext"]
+
+COPY Directory.Build.props ./
+COPY src/Plataforma.Core/Plataforma.Core.csproj src/Plataforma.Core/
+COPY src/Plataforma.Database/Plataforma.Database.csproj src/Plataforma.Database/
+COPY src/Plataforma.ApiDocs/Plataforma.ApiDocs.csproj src/Plataforma.ApiDocs/
+COPY src/Plataforma.AuthApi/Plataforma.AuthApi.csproj src/Plataforma.AuthApi/
+RUN --mount=type=cache,id=nuget,target=/root/.nuget/packages,sharing=locked \
+    dotnet restore src/Plataforma.AuthApi/Plataforma.AuthApi.csproj
+
+COPY src/Plataforma.Core/ src/Plataforma.Core/
+COPY src/Plataforma.Database/ src/Plataforma.Database/
+COPY src/Plataforma.ApiDocs/ src/Plataforma.ApiDocs/
+COPY src/Plataforma.AuthApi/ src/Plataforma.AuthApi/
+# The design-time factory requires a connection string; the bundle reads the real one at run time.
+RUN --mount=type=cache,id=nuget,target=/root/.nuget/packages,sharing=locked \
+    ConnectionStrings__Platform="Server=build;Database=build;User ID=build;Password=build;" \
+    dotnet ef migrations bundle \
+    --project src/Plataforma.Database/Plataforma.Database.csproj \
+    --startup-project src/Plataforma.AuthApi/Plataforma.AuthApi.csproj \
+    --context Plataforma.Database.PlatformDbContext \
+    --self-contained \
+    --target-runtime linux-x64 \
+    --output /app/efbundle
+
+FROM mcr.microsoft.com/dotnet/runtime-deps:10.0 AS runtime
+WORKDIR /app
+COPY --from=build /app/efbundle .
+USER app
+# Reads ConnectionStrings__Platform from the environment (PlatformDbContextFactory).
+ENTRYPOINT ["./efbundle"]

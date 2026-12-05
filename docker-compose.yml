@@ -1,7 +1,17 @@
+# Images: locally `docker compose up --build` builds them; in production the CI publishes them to GHCR and the
+# server only pulls (PLATFORM_IMAGE_PREFIX=ghcr.io/<owner>/plataforma, PLATFORM_IMAGE_TAG=main or a commit SHA).
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   mysql:
     image: mysql:8.4
     restart: unless-stopped
+    logging: *default-logging
+    mem_limit: ${MYSQL_MEMORY_LIMIT:-1g}
     environment:
       MYSQL_DATABASE: ${MYSQL_DATABASE:?Configure MYSQL_DATABASE in .env}
       MYSQL_USER: ${MYSQL_USER:?Configure MYSQL_USER in .env}
@@ -19,6 +29,9 @@ services:
       start_period: 30s
 
   migrations:
+    image: ${PLATFORM_IMAGE_PREFIX:-plataformanet}-migrations:${PLATFORM_IMAGE_TAG:-latest}
+    logging: *default-logging
+    mem_limit: 256m
     build:
       context: .
       dockerfile: src/Plataforma.AuthApi/Dockerfile.migrations
@@ -30,6 +43,9 @@ services:
     restart: "no"
 
   auth-api:
+    image: ${PLATFORM_IMAGE_PREFIX:-plataformanet}-auth-api:${PLATFORM_IMAGE_TAG:-latest}
+    logging: *default-logging
+    mem_limit: ${AUTH_API_MEMORY_LIMIT:-768m}
     build:
       context: .
       dockerfile: src/Plataforma.AuthApi/Dockerfile
@@ -99,6 +115,9 @@ services:
     restart: unless-stopped
 
   massive-server:
+    image: ${PLATFORM_IMAGE_PREFIX:-plataformanet}-massive-server:${PLATFORM_IMAGE_TAG:-latest}
+    logging: *default-logging
+    mem_limit: ${MASSIVE_SERVER_MEMORY_LIMIT:-768m}
     build:
       context: .
       dockerfile: src/Games.MassiveServer/Dockerfile
@@ -141,6 +160,9 @@ services:
     restart: unless-stopped
 
   coop-server:
+    image: ${PLATFORM_IMAGE_PREFIX:-plataformanet}-coop-server:${PLATFORM_IMAGE_TAG:-latest}
+    logging: *default-logging
+    mem_limit: ${COOP_SERVER_MEMORY_LIMIT:-512m}
     build:
       context: .
       dockerfile: src/Games.CoopServer/Dockerfile
@@ -183,6 +205,9 @@ services:
     restart: unless-stopped
 
   web:
+    image: ${PLATFORM_IMAGE_PREFIX:-plataformanet}-web:${PLATFORM_IMAGE_TAG:-latest}
+    logging: *default-logging
+    mem_limit: ${WEB_MEMORY_LIMIT:-512m}
     build:
       context: .
       dockerfile: web/plataforma-web/Dockerfile

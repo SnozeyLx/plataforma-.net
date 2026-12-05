@@ -8,14 +8,14 @@ COPY src/Plataforma.Core/Plataforma.Core.csproj src/Plataforma.Core/
 COPY src/Plataforma.Database/Plataforma.Database.csproj src/Plataforma.Database/
 COPY src/Plataforma.ApiDocs/Plataforma.ApiDocs.csproj src/Plataforma.ApiDocs/
 COPY src/Plataforma.AuthApi/Plataforma.AuthApi.csproj src/Plataforma.AuthApi/
-RUN --mount=type=cache,id=nuget,target=/root/.nuget/packages,sharing=locked \
+RUN \
     dotnet restore src/Plataforma.AuthApi/Plataforma.AuthApi.csproj
 
 COPY src/Plataforma.Core/ src/Plataforma.Core/
 COPY src/Plataforma.Database/ src/Plataforma.Database/
 COPY src/Plataforma.ApiDocs/ src/Plataforma.ApiDocs/
 COPY src/Plataforma.AuthApi/ src/Plataforma.AuthApi/
-RUN --mount=type=cache,id=nuget,target=/root/.nuget/packages,sharing=locked \
+RUN \
     dotnet publish src/Plataforma.AuthApi/Plataforma.AuthApi.csproj \
     --configuration Release \
     --no-restore \

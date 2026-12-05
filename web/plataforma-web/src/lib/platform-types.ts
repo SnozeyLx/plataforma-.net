@@ -435,6 +435,9 @@ export interface AdminWithdrawal {
   createdAtUtc: string;
 }
 
+/** Cosmetic = unique item; Chip = Poker Party chip (fungible, face value in units). */
+export type GameItemKind = "Cosmetic" | "Chip";
+
 export interface GameItem {
   slug: string;
   name: string;
@@ -460,6 +463,8 @@ export interface GameItem {
   lowestListingCents: number | null;
   activeListingCount: number;
   ownedCount: number;
+  kind?: GameItemKind;
+  faceValue?: number | null;
 }
 
 export interface ItemPricePoint {
@@ -485,10 +490,13 @@ export interface InventoryItem {
   acquiredPriceCents: number;
   acquisitionType: string;
   acquiredAtUtc: string;
-  status: "Owned" | "Listed";
+  /** InPlay = chip brought to a Poker Party chip table (back when the player leaves). */
+  status: "Owned" | "Listed" | "InPlay";
   isTradable: boolean;
   activeListingId: string | null;
   listingPriceCents: number | null;
+  kind?: GameItemKind;
+  faceValue?: number | null;
 }
 
 export interface Inventory {
@@ -526,6 +534,15 @@ export interface StoreCheckoutResult {
 
 export interface WalletPurchaseResult {
   item: InventoryItem;
+  balanceCents: number;
+  quantity?: number;
+}
+
+/** Response of POST /market/listings/buy-cheapest (several chips at once). */
+export interface BulkMarketPurchaseResult {
+  requested: number;
+  bought: number;
+  spentCents: number;
   balanceCents: number;
 }
 

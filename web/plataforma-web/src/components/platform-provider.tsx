@@ -43,8 +43,17 @@ export type ModalState =
   | { kind: "checkout"; gameSlug?: string; step?: "cart" | "payment" }
   | {
       kind: "sell-item";
-      /** id: inventory copy id; priceCents: the item's current reference value. */
-      item: { id: string; name: string; gameTitle: string; priceCents: number };
+      /**
+       * id: inventory copy id; priceCents: the item's current reference value.
+       * bulk: chips — list up to maxQuantity free copies of itemSlug at the same unit price.
+       */
+      item: {
+        id: string;
+        name: string;
+        gameTitle: string;
+        priceCents: number;
+        bulk?: { itemSlug: string; maxQuantity: number };
+      };
     }
   | { kind: "wallet-deposit" }
   | { kind: "wallet-withdraw" }

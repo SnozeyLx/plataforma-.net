@@ -1,11 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePlatform } from "@/components/platform-provider";
 import { apiFetch } from "@/lib/platform-api";
 import type {
+  BulkMarketPurchaseResult,
   GameItem,
   Inventory,
+  InventoryItem,
   MarketListing,
   WalletPurchaseResult,
   WalletSummary,
@@ -57,6 +59,70 @@ function ItemThumb({ imageUrl, name }: { imageUrl: string | null; name: string }
   );
 }
 
+const MAX_CHIP_QUANTITY = 500;
+
+/** Chips of one denomination held by the player (one inventory row per chip). */
+interface ChipGroup {
+  itemSlug: string;
+  itemName: string;
+  imageUrl: string | null;
+  gameTitle: string;
+  faceValue: number;
+  currentValueCents: number;
+  change7dPercent: number;
+  free: InventoryItem[];
+  listed: InventoryItem[];
+  inPlay: number;
+}
+
+/** Player listings of one chip denomination (cheapest first). */
+interface ChipListingGroup {
+  itemSlug: string;
+  itemName: string;
+  imageUrl: string | null;
+  gameTitle: string;
+  currentPriceCents: number;
+  prices: number[];
+}
+
+interface OwnChipListingGroup {
+  itemSlug: string;
+  itemName: string;
+  imageUrl: string | null;
+  gameTitle: string;
+  listingIds: string[];
+  minCents: number;
+  maxCents: number;
+}
+
+function ownChipListingsSummary(own: MarketListing[]): OwnChipListingGroup[] {
+  const groups = new Map<string, OwnChipListingGroup>();
+  for (const listing of own) {
+    let group = groups.get(listing.itemSlug);
+    if (!group) {
+      group = {
+        itemSlug: listing.itemSlug,
+        itemName: listing.itemName,
+        imageUrl: listing.imageUrl,
+        gameTitle: listing.gameTitle,
+        listingIds: [],
+        minCents: listing.priceCents,
+        maxCents: listing.priceCents,
+      };
+      groups.set(listing.itemSlug, group);
+    }
+    group.listingIds.push(listing.listingId);
+    group.minCents = Math.min(group.minCents, listing.priceCents);
+    group.maxCents = Math.max(group.maxCents, listing.priceCents);
+  }
+  return [...groups.values()];
+}
+
+function clampQuantity(text: string | undefined, max: number) {
+  const value = Math.floor(Number(text ?? "1") || 0);
+  return Math.min(Math.max(value, 1), Math.max(1, max));
+}
+
 export default function WalletMarketPage() {
   const { openModal, pushToast, refreshNotifications } = usePlatform();
   const [tab, setTab] = useState<WalletTab>("market");
@@ -70,6 +136,89 @@ export default function WalletMarketPage() {
   const [loadError, setLoadError] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
+  const [quantities, setQuantities] = useState<Record<string, string>>({});
+
+  const chipSlugs = useMemo(() => {
+    const slugs = new Set<string>();
+    for (const item of items) if (item.kind === "Chip") slugs.add(item.slug);
+    for (const copy of inventory?.items ?? []) if (copy.kind === "Chip") slugs.add(copy.itemSlug);
+    return slugs;
+  }, [items, inventory]);
+
+  const chipGroups = useMemo(() => {
+    const groups = new Map<string, ChipGroup>();
+    for (const copy of inventory?.items ?? []) {
+      if (copy.kind !== "Chip") continue;
+      let group = groups.get(copy.itemSlug);
+      if (!group) {
+        group = {
+          itemSlug: copy.itemSlug,
+          itemName: copy.itemName,
+          imageUrl: copy.imageUrl,
+          gameTitle: copy.gameTitle,
+          faceValue: copy.faceValue ?? 0,
+          currentValueCents: copy.currentValueCents,
+          change7dPercent: copy.change7dPercent,
+          free: [],
+          listed: [],
+          inPlay: 0,
+        };
+        groups.set(copy.itemSlug, group);
+      }
+      if (copy.status === "InPlay") group.inPlay++;
+      else if (copy.status === "Listed") group.listed.push(copy);
+      else group.free.push(copy);
+    }
+    return [...groups.values()].sort((a, b) => a.faceValue - b.faceValue);
+  }, [inventory]);
+
+  const otherInventory = useMemo(() => (inventory?.items ?? []).filter((copy) => copy.kind !== "Chip"), [inventory]);
+
+  const chipListingGroups = useMemo(() => {
+    const groups = new Map<string, ChipListingGroup>();
+    for (const listing of listings) {
+      if (listing.isOwnListing || !chipSlugs.has(listing.itemSlug)) continue;
+      let group = groups.get(listing.itemSlug);
+      if (!group) {
+        group = {
+          itemSlug: listing.itemSlug,
+          itemName: listing.itemName,
+          imageUrl: listing.imageUrl,
+          gameTitle: listing.gameTitle,
+          currentPriceCents: listing.currentPriceCents,
+          prices: [],
+        };
+        groups.set(listing.itemSlug, group);
+      }
+      group.prices.push(listing.priceCents);
+    }
+    for (const group of groups.values()) group.prices.sort((a, b) => a - b);
+    return [...groups.values()];
+  }, [listings, chipSlugs]);
+
+  const ownChipListings = useMemo(
+    () => listings.filter((listing) => listing.isOwnListing && chipSlugs.has(listing.itemSlug)),
+    [listings, chipSlugs],
+  );
+  const otherListings = useMemo(() => listings.filter((listing) => !chipSlugs.has(listing.itemSlug)), [listings, chipSlugs]);
+
+  function quantityInput(key: string, max: number) {
+    return (
+      <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
+        Qtd.
+        <input
+          inputMode="numeric"
+          value={quantities[key] ?? "1"}
+          onChange={(event) => {
+            setConfirmKey(null);
+            setQuantities((current) => ({ ...current, [key]: event.target.value.replace(/\D/g, "").slice(0, 3) }));
+          }}
+          onBlur={() => setQuantities((current) => ({ ...current, [key]: String(clampQuantity(current[key], max)) }))}
+          className="w-14 rounded-lg border border-slate-700 bg-[#0f1625] px-2 py-1.5 text-center font-mono-num text-xs text-white"
+        />
+      </label>
+    );
+  }
 
   const reload = useCallback(async () => {
     try {
@@ -138,17 +287,49 @@ export default function WalletMarketPage() {
     }
   }
 
-  const buyFromStore = (item: GameItem) =>
+  const buyFromStore = (item: GameItem, quantity = 1) =>
     confirmThen(`store:${item.slug}`, async () => {
+      const query = item.kind === "Chip" ? `?quantity=${quantity}` : "";
       const result = await apiFetch<WalletPurchaseResult>(
-        `/api/platform/items/${encodeURIComponent(item.slug)}/purchase`,
+        `/api/platform/items/${encodeURIComponent(item.slug)}/purchase${query}`,
         { method: "POST" },
       );
       pushToast({
-        title: "Item comprado",
-        body: `${item.name} está no seu inventário. Saldo: ${formatBrl(result.balanceCents)}.`,
+        title: item.kind === "Chip" ? "Fichas compradas" : "Item comprado",
+        body:
+          item.kind === "Chip"
+            ? `${result.quantity ?? quantity} × ${item.name} no seu inventário. Saldo: ${formatBrl(result.balanceCents)}.`
+            : `${item.name} está no seu inventário. Saldo: ${formatBrl(result.balanceCents)}.`,
         tone: "success",
       });
+    });
+
+  const buyCheapestChips = (group: ChipListingGroup, quantity: number) =>
+    confirmThen(`chips:${group.itemSlug}`, async () => {
+      const take = Math.min(quantity, group.prices.length);
+      const result = await apiFetch<BulkMarketPurchaseResult>("/api/platform/market/listings/buy-cheapest", {
+        method: "POST",
+        body: JSON.stringify({
+          itemSlug: group.itemSlug,
+          quantity: take,
+          maxUnitPriceCents: group.prices[take - 1],
+        }),
+      });
+      pushToast({
+        title: "Compra concluída",
+        body: `${result.bought} × ${group.itemName} por ${formatBrl(result.spentCents)}. Saldo: ${formatBrl(result.balanceCents)}.`,
+        tone: "success",
+      });
+    });
+
+  const cancelListings = (key: string, listingIds: string[], label: string) =>
+    confirmThen(key, async () => {
+      for (const listingId of listingIds) {
+        await apiFetch<MarketListing>(`/api/platform/market/listings/${encodeURIComponent(listingId)}`, {
+          method: "DELETE",
+        });
+      }
+      pushToast({ title: "Anúncios cancelados", body: `${listingIds.length} × ${label} voltaram para o seu inventário.`, tone: "info" });
     });
 
   const buyListing = (listing: MarketListing) =>
@@ -261,6 +442,8 @@ export default function WalletMarketPage() {
             <div className="grid gap-4 md:grid-cols-2">
               {items.map((item) => {
                 const key = `store:${item.slug}`;
+                const isChip = item.kind === "Chip";
+                const storeQuantity = isChip ? clampQuantity(quantities[key], MAX_CHIP_QUANTITY) : 1;
                 return (
                   <div key={item.slug} className="flex gap-4 rounded-2xl border border-slate-800 bg-[#111827] p-5">
                     <ItemThumb imageUrl={item.imageUrl} name={item.name} />
@@ -297,14 +480,19 @@ export default function WalletMarketPage() {
                       </p>
                     </div>
                     <div className="flex shrink-0 flex-col gap-2 text-xs font-bold">
+                      {item.isSoldInStore && isChip && quantityInput(key, MAX_CHIP_QUANTITY)}
                       {item.isSoldInStore && (
                         <button
                           type="button"
                           disabled={busyKey !== null}
-                          onClick={() => void buyFromStore(item)}
+                          onClick={() => void buyFromStore(item, storeQuantity)}
                           className="rounded-xl bg-orange-500 px-4 py-2 text-slate-950 hover:bg-orange-400 disabled:opacity-50"
                         >
-                          {buttonLabel(key, "Comprar na loja", `Confirmar ${formatBrl(item.referencePriceCents)}`)}
+                          {buttonLabel(
+                            key,
+                            isChip ? `Comprar ${storeQuantity}` : "Comprar na loja",
+                            `Confirmar ${formatBrl(item.referencePriceCents * storeQuantity)}`,
+                          )}
                         </button>
                       )}
                       <button
@@ -327,7 +515,68 @@ export default function WalletMarketPage() {
               <p className="text-xs text-slate-400">Nenhum item anunciado agora. Anuncie os seus pela aba Meu inventário.</p>
             )}
             <div className="grid gap-4 md:grid-cols-2">
-              {listings.map((listing) => {
+              {chipListingGroups.map((group) => {
+                const key = `chips:${group.itemSlug}`;
+                const take = clampQuantity(quantities[key], Math.min(group.prices.length, MAX_CHIP_QUANTITY));
+                const total = group.prices.slice(0, take).reduce((sum, price) => sum + price, 0);
+                return (
+                  <div key={key} className="flex gap-4 rounded-2xl border border-slate-800 bg-[#111827] p-5">
+                    <ItemThumb imageUrl={group.imageUrl} name={group.itemName} />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <b className="font-display text-base text-white">{group.itemName}</b>
+                      <p className="text-xs text-slate-400">
+                        {group.gameTitle} · {group.prices.length} à venda por jogadores
+                      </p>
+                      <p className="flex flex-wrap items-baseline gap-2 pt-1">
+                        <span className="text-[11px] text-slate-500">a partir de</span>
+                        <span className="font-mono-num text-sm font-extrabold text-white">{formatBrl(group.prices[0])}</span>
+                        <span className="text-[11px] text-slate-500">cotação {formatBrl(group.currentPriceCents)}</span>
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 flex-col gap-2 text-xs font-bold">
+                      {quantityInput(key, Math.min(group.prices.length, MAX_CHIP_QUANTITY))}
+                      <button
+                        type="button"
+                        disabled={busyKey !== null}
+                        onClick={() => void buyCheapestChips(group, take)}
+                        className="rounded-xl bg-orange-500 px-4 py-2 text-slate-950 hover:bg-orange-400 disabled:opacity-50"
+                      >
+                        {buttonLabel(key, `Comprar ${take}`, `Confirmar ${formatBrl(total)}`)}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              {ownChipListingsSummary(ownChipListings).map((group) => {
+                const key = `cancel-chips:${group.itemSlug}`;
+                return (
+                  <div key={key} className="flex gap-4 rounded-2xl border border-slate-800 bg-[#111827] p-5">
+                    <ItemThumb imageUrl={group.imageUrl} name={group.itemName} />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <b className="font-display text-base text-white">{group.itemName}</b>
+                      <p className="text-xs text-slate-400">
+                        {group.gameTitle} · você anunciou {group.listingIds.length}
+                      </p>
+                      <p className="font-mono-num pt-1 text-sm font-extrabold text-white">
+                        {group.minCents === group.maxCents
+                          ? `${formatBrl(group.minCents)} cada`
+                          : `${formatBrl(group.minCents)} a ${formatBrl(group.maxCents)}`}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-xs font-bold">
+                      <button
+                        type="button"
+                        disabled={busyKey !== null}
+                        onClick={() => void cancelListings(key, group.listingIds, group.itemName)}
+                        className="rounded-xl border border-slate-700 bg-[#162033] px-4 py-2 text-slate-300 disabled:opacity-50"
+                      >
+                        {buttonLabel(key, "Cancelar todos", "Confirmar")}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              {otherListings.map((listing) => {
                 const key = listing.isOwnListing ? `cancel:${listing.listingId}` : `listing:${listing.listingId}`;
                 return (
                   <div key={listing.listingId} className="flex gap-4 rounded-2xl border border-slate-800 bg-[#111827] p-5">
@@ -381,7 +630,83 @@ export default function WalletMarketPage() {
             <p className="text-xs text-slate-400">Seu inventário está vazio. Compre itens na aba Mercado.</p>
           )}
           <div className="grid gap-4 md:grid-cols-2">
-            {inventory?.items.map((copy) => {
+            {chipGroups.map((group) => {
+              const total = group.free.length + group.listed.length + group.inPlay;
+              const cancelKey = `cancel-chips:${group.itemSlug}`;
+              return (
+                <div key={group.itemSlug} className="flex gap-4 rounded-2xl border border-slate-800 bg-[#111827] p-5">
+                  <ItemThumb imageUrl={group.imageUrl} name={group.itemName} />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <b className="font-display text-base text-white">
+                        {group.itemName} <span className="font-mono-num text-sky-300">× {total}</span>
+                      </b>
+                      <span className="rounded-full bg-[#162033] px-2.5 py-0.5 text-[10px] font-bold text-sky-300">Ficha</span>
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      {group.gameTitle} · {group.faceValue * total} em fichas
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <span className="text-[11px] text-slate-500">Cotação</span>
+                      <span className="font-mono-num text-sm font-extrabold text-white">{formatBrl(group.currentValueCents)}</span>
+                      <span className="text-[11px] text-slate-500">cada · total {formatBrl(group.currentValueCents * total)}</span>
+                      <ChangeBadge percent={group.change7dPercent} />
+                    </div>
+                    <p className="flex flex-wrap gap-x-3 text-[11px]">
+                      <span className="text-slate-300">{group.free.length} livres</span>
+                      {group.inPlay > 0 && <span className="font-bold text-emerald-300">{group.inPlay} na mesa</span>}
+                      {group.listed.length > 0 && <span className="font-bold text-amber-300">{group.listed.length} anunciadas</span>}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-col gap-2 text-xs font-bold">
+                    {group.free.length > 0 && group.free[0].isTradable && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openModal({
+                            kind: "sell-item",
+                            item: {
+                              id: group.free[0].inventoryItemId,
+                              name: group.itemName,
+                              gameTitle: group.gameTitle,
+                              priceCents: group.currentValueCents,
+                              bulk: { itemSlug: group.itemSlug, maxQuantity: Math.min(group.free.length, MAX_CHIP_QUANTITY) },
+                            },
+                          })
+                        }
+                        className="rounded-xl bg-orange-500 px-4 py-2 text-slate-950 hover:bg-orange-400"
+                      >
+                        Pôr no mercado
+                      </button>
+                    )}
+                    {group.listed.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={busyKey !== null}
+                        onClick={() =>
+                          void cancelListings(
+                            cancelKey,
+                            group.listed.map((copy) => copy.activeListingId).filter((id): id is string => !!id),
+                            group.itemName,
+                          )
+                        }
+                        className="rounded-xl border border-slate-700 bg-[#162033] px-4 py-2 text-slate-300 disabled:opacity-50"
+                      >
+                        {buttonLabel(cancelKey, "Cancelar anúncios", "Confirmar")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openModal({ kind: "item-history", slug: group.itemSlug, name: group.itemName })}
+                      className="rounded-xl border border-slate-700 bg-[#162033] px-4 py-2 text-sky-300"
+                    >
+                      Histórico
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+            {otherInventory.map((copy) => {
               const listed = copy.status === "Listed" && copy.activeListingId;
               return (
                 <div key={copy.inventoryItemId} className="flex gap-4 rounded-2xl border border-slate-800 bg-[#111827] p-5">

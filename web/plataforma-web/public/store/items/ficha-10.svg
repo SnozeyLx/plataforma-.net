@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Ficha 10">
+<defs><radialGradient id="s" cx="50%" cy="38%" r="70%"><stop offset="0" stop-color="#fff" stop-opacity=".18"/><stop offset="1" stop-color="#000" stop-opacity=".18"/></radialGradient></defs>
+<circle cx="64" cy="64" r="60" fill="#3373E6"/>
+<polygon points="111.05,51.83 105.88,39.33 115.70,33.55 122.09,48.98" fill="#F7F7F2"/>
+<polygon points="88.67,22.12 76.17,16.95 79.02,5.91 94.45,12.30" fill="#F7F7F2"/>
+<polygon points="51.83,16.95 39.33,22.12 33.55,12.30 48.98,5.91" fill="#F7F7F2"/>
+<polygon points="22.12,39.33 16.95,51.83 5.91,48.98 12.30,33.55" fill="#F7F7F2"/>
+<polygon points="16.95,76.17 22.12,88.67 12.30,94.45 5.91,79.02" fill="#F7F7F2"/>
+<polygon points="39.33,105.88 51.83,111.05 48.98,122.09 33.55,115.70" fill="#F7F7F2"/>
+<polygon points="76.17,111.05 88.67,105.88 94.45,115.70 79.02,122.09" fill="#F7F7F2"/>
+<polygon points="105.88,88.67 111.05,76.17 122.09,79.02 115.70,94.45" fill="#F7F7F2"/>
+<circle cx="64" cy="64" r="48.00" fill="none" stroke="#F7F7F2" stroke-width="1.4"/>
+<circle cx="107.43" cy="58.28" r="1.4" fill="#F7F7F2"/>
+<circle cx="104.47" cy="47.24" r="1.4" fill="#F7F7F2"/>
+<circle cx="98.75" cy="37.34" r="1.4" fill="#F7F7F2"/>
+<circle cx="90.66" cy="29.25" r="1.4" fill="#F7F7F2"/>
+<circle cx="80.76" cy="23.53" r="1.4" fill="#F7F7F2"/>
+<circle cx="69.72" cy="20.57" r="1.4" fill="#F7F7F2"/>
+<circle cx="58.28" cy="20.57" r="1.4" fill="#F7F7F2"/>
+<circle cx="47.24" cy="23.53" r="1.4" fill="#F7F7F2"/>
+<circle cx="37.34" cy="29.25" r="1.4" fill="#F7F7F2"/>
+<circle cx="29.25" cy="37.34" r="1.4" fill="#F7F7F2"/>
+<circle cx="23.53" cy="47.24" r="1.4" fill="#F7F7F2"/>
+<circle cx="20.57" cy="58.28" r="1.4" fill="#F7F7F2"/>
+<circle cx="20.57" cy="69.72" r="1.4" fill="#F7F7F2"/>
+<circle cx="23.53" cy="80.76" r="1.4" fill="#F7F7F2"/>
+<circle cx="29.25" cy="90.66" r="1.4" fill="#F7F7F2"/>
+<circle cx="37.34" cy="98.75" r="1.4" fill="#F7F7F2"/>
+<circle cx="47.24" cy="104.47" r="1.4" fill="#F7F7F2"/>
+<circle cx="58.28" cy="107.43" r="1.4" fill="#F7F7F2"/>
+<circle cx="69.72" cy="107.43" r="1.4" fill="#F7F7F2"/>
+<circle cx="80.76" cy="104.47" r="1.4" fill="#F7F7F2"/>
+<circle cx="90.66" cy="98.75" r="1.4" fill="#F7F7F2"/>
+<circle cx="98.75" cy="90.66" r="1.4" fill="#F7F7F2"/>
+<circle cx="104.47" cy="80.76" r="1.4" fill="#F7F7F2"/>
+<circle cx="107.43" cy="69.72" r="1.4" fill="#F7F7F2"/>
+<circle cx="64" cy="64" r="38.40" fill="#4A8AF2" stroke="#F7F7F2" stroke-width="1.8"/>
+<text x="64" y="74.8" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-weight="800" font-size="30" fill="#F7F7F2">10</text>
+<text x="64" y="90" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-weight="700" font-size="6.5" letter-spacing=".6" fill="#F7F7F2" opacity=".85">POKER PARTY</text>
+<circle cx="64" cy="64" r="60" fill="url(#s)"/>
+</svg>

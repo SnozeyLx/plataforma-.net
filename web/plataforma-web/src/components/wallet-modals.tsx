@@ -390,9 +390,22 @@ export function WithdrawModal() {
 
 // ---------------------------------------------------------------- Sell (list on market)
 
-export function SellItemModal({ item }: { item: { id: string; name: string; gameTitle: string; priceCents: number } }) {
+export function SellItemModal({
+  item,
+}: {
+  item: {
+    id: string;
+    name: string;
+    gameTitle: string;
+    priceCents: number;
+    bulk?: { itemSlug: string; maxQuantity: number };
+  };
+}) {
   const { closeModal, pushToast } = usePlatform();
   const { summary, error: summaryError } = useWalletSummary();
+  const bulk = item.bulk;
+  const [quantityText, setQuantityText] = useState(bulk ? String(bulk.maxQuantity) : "1");
+  const quantity = bulk ? Math.max(0, Math.floor(Number(quantityText) || 0)) : 1;
   const [priceText, setPriceText] = useState((item.priceCents / 100).toFixed(2).replace(".", ","));
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
@@ -414,15 +427,32 @@ export function SellItemModal({ item }: { item: { id: string; name: string; game
       setErrorMsg(`O preço deve ficar entre ${formatBrl(minCents)} e ${formatBrl(maxCents)}.`);
       return;
     }
+    if (bulk && (quantity < 1 || quantity > bulk.maxQuantity)) {
+      setErrorMsg(`Escolha de 1 a ${bulk.maxQuantity} unidades.`);
+      return;
+    }
     setSubmitting(true);
     setErrorMsg("");
     try {
-      await apiFetch<MarketListing>("/api/platform/market/listings", {
-        method: "POST",
-        body: JSON.stringify({ inventoryItemId: item.id, priceCents }),
-      });
+      if (bulk) {
+        await apiFetch<MarketListing[]>("/api/platform/market/listings/bulk", {
+          method: "POST",
+          body: JSON.stringify({ itemSlug: bulk.itemSlug, quantity, priceCents }),
+        });
+      } else {
+        await apiFetch<MarketListing>("/api/platform/market/listings", {
+          method: "POST",
+          body: JSON.stringify({ inventoryItemId: item.id, priceCents }),
+        });
+      }
       notifyWalletChanged();
-      pushToast({ title: "Item anunciado", body: `${item.name} está à venda por ${formatBrl(priceCents)}.`, tone: "success" });
+      pushToast({
+        title: bulk ? "Fichas anunciadas" : "Item anunciado",
+        body: bulk
+          ? `${quantity} × ${item.name} à venda por ${formatBrl(priceCents)} cada.`
+          : `${item.name} está à venda por ${formatBrl(priceCents)}.`,
+        tone: "success",
+      });
       closeModal();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Não foi possível anunciar o item.");
@@ -433,13 +463,24 @@ export function SellItemModal({ item }: { item: { id: string; name: string; game
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
-      <ModalHeader badge="MERCADO DE ITENS" title={`Anunciar ${item.name}`} onClose={closeModal} />
+      <ModalHeader badge="MERCADO DE ITENS" title={bulk ? `Pôr ${item.name} no mercado` : `Anunciar ${item.name}`} onClose={closeModal} />
       <div className="flex justify-between rounded-xl border border-slate-800 bg-[#162033] p-3.5 text-xs">
         <span className="text-slate-300">Cotação atual · {item.gameTitle}</span>
         <b className="font-mono-num text-sm text-white">{formatBrl(item.priceCents)}</b>
       </div>
+      {bulk && (
+        <label className="block space-y-1.5 text-xs text-slate-300">
+          <span>Quantidade (você tem {bulk.maxQuantity} livres)</span>
+          <input
+            inputMode="numeric"
+            value={quantityText}
+            onChange={(event) => setQuantityText(event.target.value.replace(/\D/g, ""))}
+            className={inputClass}
+          />
+        </label>
+      )}
       <label className="block space-y-1.5 text-xs text-slate-300">
-        <span>Preço de venda (R$)</span>
+        <span>{bulk ? "Preço por unidade (R$)" : "Preço de venda (R$)"}</span>
         <input inputMode="decimal" value={priceText} onChange={(event) => setPriceText(event.target.value)} className={inputClass} />
       </label>
       {limits && minCents !== null && maxCents !== null && (
@@ -449,8 +490,10 @@ export function SellItemModal({ item }: { item: { id: string; name: string; game
             <span className="font-mono-num">{feeCents !== null ? `− ${formatBrl(feeCents)}` : "—"}</span>
           </div>
           <div className="flex justify-between font-bold text-emerald-300">
-            <span>Você recebe na carteira</span>
-            <span className="font-mono-num">{priceCents !== null && feeCents !== null ? formatBrl(priceCents - feeCents) : "—"}</span>
+            <span>{bulk ? `Você recebe na carteira (${quantity} vendidas)` : "Você recebe na carteira"}</span>
+            <span className="font-mono-num">
+              {priceCents !== null && feeCents !== null ? formatBrl((priceCents - feeCents) * (bulk ? quantity : 1)) : "—"}
+            </span>
           </div>
           <p className="pt-1 text-slate-500">
             Preço permitido: {formatBrl(minCents)} a {formatBrl(maxCents)}. O item fica reservado até ser vendido ou você cancelar.

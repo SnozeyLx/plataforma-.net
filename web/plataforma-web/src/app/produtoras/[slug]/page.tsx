@@ -7,21 +7,23 @@ import { GameCard } from "@/components/game-card";
 import { usePlatform } from "@/components/platform-provider";
 import { apiFetch } from "@/lib/platform-api";
 import type { StudioDetail } from "@/lib/platform-types";
-import { getFallbackStudio } from "@/lib/store-catalog";
 
 export default function StudioPage() {
   const params = useParams<{ slug: string }>();
   const slug = decodeURIComponent(params.slug);
   const { user, pushToast } = usePlatform();
 
-  const [studio, setStudio] = useState<StudioDetail | null>(() => getFallbackStudio(slug));
+  const [studio, setStudio] = useState<StudioDetail | null>(null);
+  const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [togglingFollow, setTogglingFollow] = useState(false);
 
   useEffect(() => {
     void apiFetch<StudioDetail>(`/api/platform/studios/${encodeURIComponent(slug)}`)
       .then(setStudio)
-      .catch(() => setStudio(getFallbackStudio(slug)));
+      // Only studios that exist in the catalog; no demo data.
+      .catch(() => setStudio(null))
+      .finally(() => setLoading(false));
   }, [slug, user?.userId]);
 
   const filteredGames = useMemo(() => {
@@ -69,6 +71,10 @@ export default function StudioPage() {
     } finally {
       setTogglingFollow(false);
     }
+  }
+
+  if (!studio && loading) {
+    return <div className="text-sm text-slate-400">Carregando produtora…</div>;
   }
 
   if (!studio) {

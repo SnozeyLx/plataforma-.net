@@ -45,15 +45,33 @@
       "post": {
         "tags": ["Sessão"],
         "summary": "Entrar e gravar os cookies de sessão",
-        "description": "Repassa para `POST /api/auth/login` da Auth API. Em caso de sucesso, os tokens vão para cookies `HttpOnly` e não aparecem no corpo da resposta.",
+        "description": "Repassa para `POST /api/auth/login` da Auth API. Em caso de sucesso, os tokens vão para cookies `HttpOnly` e não aparecem no corpo da resposta. Se a conta tiver 2FA ativa, responde `200` com `{ \"twoFactorRequired\": true }` e guarda o desafio no cookie `HttpOnly` `platform_2fa_challenge` (5 minutos); conclua com `POST /api/auth/login/2fa`.",
         "requestBody": {
           "required": true,
           "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LoginRequest" } } }
         },
         "responses": {
-          "200": { "description": "Sessão criada.", "content": { "application/json": { "example": { "authenticated": true } } } },
+          "200": { "description": "Sessão criada, ou código 2FA necessário.", "content": { "application/json": { "examples": { "sessao": { "value": { "authenticated": true } }, "doisFatores": { "value": { "twoFactorRequired": true } } } } } },
           "400": { "$ref": "#/components/responses/Problem" },
           "401": { "$ref": "#/components/responses/Problem" },
+          "403": { "$ref": "#/components/responses/CrossOrigin" },
+          "429": { "description": "Muitas tentativas; aguarde alguns segundos." }
+        }
+      }
+    },
+    "/api/auth/login/2fa": {
+      "post": {
+        "tags": ["Sessão"],
+        "summary": "Concluir o login com o código 2FA",
+        "description": "Segundo passo do login para contas com 2FA. Lê o desafio do cookie `platform_2fa_challenge` e repassa para `POST /api/auth/login/2fa` da Auth API. Envie `code` (6 dígitos do aplicativo) ou `recoveryCode`. Em caso de sucesso grava os cookies de sessão. Erros contam para o bloqueio da conta (5 tentativas, 15 minutos).",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "example": { "code": "123456" } } }
+        },
+        "responses": {
+          "200": { "description": "Sessão criada.", "content": { "application/json": { "example": { "authenticated": true } } } },
+          "400": { "$ref": "#/components/responses/Problem" },
+          "401": { "description": "Código inválido, conta bloqueada temporariamente ou desafio expirado (volte ao passo da senha)." },
           "403": { "$ref": "#/components/responses/CrossOrigin" },
           "429": { "description": "Muitas tentativas; aguarde alguns segundos." }
         }

@@ -13,6 +13,7 @@ import { apiFetch } from "@/lib/platform-api";
 import { AVATAR_CATALOG, getAvatarDefinition } from "@/lib/avatar-catalog";
 import type { SessionInfo, StoreCheckoutResult, WalletSummary } from "@/lib/platform-types";
 import { formatBrl, notifyWalletChanged } from "@/lib/wallet";
+import { TwoFactorPanel } from "@/components/two-factor-panel";
 import {
   DepositModal,
   ItemHistoryModal,
@@ -540,49 +541,8 @@ function PlatformModalBody() {
           </div>
         )}
 
-        {/* MODAL 4: 2FA PREVIEW (FASE 2) */}
-        {modal.kind === "2fa-preview" && (
-          <div className="space-y-4">
-            <div className="flex items-start justify-between">
-              <div>
-                <span className="rounded-full border border-amber-600 bg-amber-950/60 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-300">
-                  FASE 2 · FUTURO (UI PRONTA)
-                </span>
-                <h3 className="mt-1 font-display text-xl font-extrabold">
-                  Autenticação em 2 Etapas (2FA)
-                </h3>
-              </div>
-              <button type="button" onClick={closeModal} className="text-slate-400 hover:text-white">
-                ✕
-              </button>
-            </div>
-            <div className="flex items-center gap-4 rounded-xl border border-slate-800 bg-[#162033] p-4">
-              <div className="flex h-24 w-24 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-center text-[11px] font-extrabold text-slate-900">
-                QR CODE
-                <br />
-                TOTP
-              </div>
-              <div className="space-y-2 text-xs">
-                <p className="text-slate-300">
-                  O fluxo visual e os campos de verificação em 2 etapas já estão preparados para a
-                  próxima etapa de segurança da plataforma.
-                </p>
-                <div className="rounded-lg bg-[#0A0E17] px-3 py-2 font-mono-num text-amber-300">
-                  Códigos exemplo: OF92-K4 · OF11-M8 · OF73-P2
-                </div>
-              </div>
-            </div>
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={closeModal}
-                className="rounded-xl bg-orange-500 px-5 py-2 text-xs font-extrabold text-slate-950"
-              >
-                Entendi
-              </button>
-            </div>
-          </div>
-        )}
+        {/* MODAL 4: AUTENTICAÇÃO EM 2 ETAPAS (2FA) */}
+        {modal.kind === "two-factor" && <TwoFactorPanel onClose={closeModal} onToast={pushToast} />}
 
         {/* MODAL 5: DESATIVAR CONTA (LGPD) */}
         {modal.kind === "deactivate-account" && (

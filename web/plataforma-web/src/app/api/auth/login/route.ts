@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 import {
+  clearTwoFactorChallengeCookie,
   forwardClientIpHeaders,
   isAuthTokensResponse,
   isSameOriginMutation,
   readJson,
   readRequestJson,
+  readTwoFactorChallenge,
   requestAuthApi,
   setAuthCookies,
+  setTwoFactorChallengeCookie,
   upstreamUnavailable,
 } from "@/lib/auth-api";
 
@@ -32,6 +35,14 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   const payload = await readJson(upstream);
   if (!upstream.ok) {
+    // Right password, 2FA on: keep the challenge in an HttpOnly cookie and ask the page for the code.
+    const challenge = upstream.status === 401 ? readTwoFactorChallenge(payload) : null;
+    if (challenge) {
+      const response = NextResponse.json({ twoFactorRequired: true });
+      setTwoFactorChallengeCookie(response, challenge.challengeToken, challenge.expiresInSeconds);
+      return response;
+    }
+
     return NextResponse.json(payload, { status: upstream.status });
   }
 
@@ -41,5 +52,6 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   const response = NextResponse.json({ authenticated: true });
   setAuthCookies(response, payload);
+  clearTwoFactorChallengeCookie(response);
   return response;
 }

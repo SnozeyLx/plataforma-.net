@@ -59,6 +59,12 @@ public sealed class WooviOptions
     /// </summary>
     public bool ExposeProviderErrors { get; set; }
 
+    /// <summary>
+    /// Gets or sets how often, in seconds, open top-ups are checked directly at Woovi, so a paid Pix is
+    /// credited even when the webhook does not arrive. <c>0</c> disables the check (webhook only).
+    /// </summary>
+    public int ReconcileIntervalSeconds { get; set; } = 15;
+
     /// <summary>Gets whether Pix can be used.</summary>
     public bool IsConfigured => !string.IsNullOrWhiteSpace(AppId);
 }
@@ -100,6 +106,11 @@ public sealed class WooviOptionsValidator : IValidateOptions<WooviOptions>
             && options.ExpectedEnvironment is not (WooviOptions.TestingEnvironment or WooviOptions.ProductionEnvironment))
         {
             failures.Add("Payments:Woovi:ExpectedEnvironment must be empty, TESTING or PRODUCTION.");
+        }
+
+        if (options.ReconcileIntervalSeconds is not 0 and (< 5 or > 3600))
+        {
+            failures.Add("Payments:Woovi:ReconcileIntervalSeconds must be 0 (disabled) or between 5 and 3600.");
         }
 
         if (string.IsNullOrWhiteSpace(options.ChargeComment) || options.ChargeComment.Length > 140)

@@ -37,12 +37,11 @@ export default function HomePage() {
   }, [loadCatalog, user?.userId]);
 
   const catalog = useMemo(() => {
+    // Only games that exist in the published catalog (API). Local data only fills in missing artwork.
+    const artwork = new Map(fallbackGames.map((game) => [game.slug, toStoreGameCard(game)]));
     const bySlug = new Map<string, StoreGameCard>();
-    for (const fallback of fallbackGames) {
-      bySlug.set(fallback.slug, toStoreGameCard(fallback));
-    }
     for (const item of liveGames) {
-      const existing = bySlug.get(item.slug);
+      const existing = artwork.get(item.slug);
       bySlug.set(item.slug, {
         ...existing,
         ...item,

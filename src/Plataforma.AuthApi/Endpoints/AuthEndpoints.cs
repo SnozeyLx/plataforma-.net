@@ -45,7 +45,7 @@ public static class AuthEndpoints
         group.MapPost("/login", LoginAsync)
             .WithName("Login")
             .WithSummary("Authenticate an account")
-            .WithDescription("Validates the account password and returns an access token and a refresh token.")
+            .WithDescription("Validates the account password and returns an access token and a refresh token. When the account has two-factor authentication on, answers 401 with `twoFactorRequired: true` and a `challengeToken` (valid 5 minutes) instead: send it with a code to `POST /api/auth/login/2fa`.")
             .RequireRateLimiting("strict")
             .Accepts<LoginRequest>("application/json")
             .Produces<AuthTokensResponse>()
@@ -237,6 +237,7 @@ public static class AuthEndpoints
         UserManager<ApplicationUser> userManager,
         SignInManager<ApplicationUser> signInManager,
         ITokenService tokenService,
+        ITwoFactorChallengeService twoFactorChallenges,
         CancellationToken cancellationToken)
     {
         if (request is null)
@@ -274,6 +275,12 @@ public static class AuthEndpoints
             return Results.Problem(
                 title: "Invalid email or password.",
                 statusCode: StatusCodes.Status401Unauthorized);
+        }
+
+        // Password is right; accounts with 2FA still need a code (POST /api/auth/login/2fa) before any token.
+        if (await userManager.GetTwoFactorEnabledAsync(user))
+        {
+            return TwoFactorEndpoints.TwoFactorRequired(twoFactorChallenges, user);
         }
 
         var deviceName = !string.IsNullOrWhiteSpace(request.DeviceName)

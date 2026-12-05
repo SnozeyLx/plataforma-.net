@@ -143,6 +143,22 @@ public sealed class WooviWebhookSecurityTests
         Assert.IsTrue(Parse("""{"data_criacao":"2024-01-23T20:32:14.429Z","event":"OPENPIX:CHARGE_COMPLETED"}""").IsTestPing);
 
     [TestMethod]
+    public void ChargeLookupAnswer_IsParsed()
+    {
+        // Shape of GET /api/v1/charge/{id} (developers.woovi.com).
+        var state = WooviClient.ParseChargeState("""
+            {"charge":{"status":"COMPLETED","value":5000,"correlationID":"dep-1","transactionID":"tx-9","globalID":"Q2hhcmdl"}}
+            """);
+
+        Assert.IsNotNull(state);
+        Assert.AreEqual("dep-1", state.CorrelationId);
+        Assert.AreEqual("COMPLETED", state.Status);
+        Assert.AreEqual(5000, state.ValueCents);
+        Assert.AreEqual("tx-9", state.TransactionId);
+        Assert.IsNull(WooviClient.ParseChargeState("""{"charge":{"status":"ACTIVE"}}"""));
+    }
+
+    [TestMethod]
     public void DoubleEncodedRegistrationPing_IsRecognized()
     {
         // Exact body Woovi sent when registering the production webhook (a JSON string wrapping the object).

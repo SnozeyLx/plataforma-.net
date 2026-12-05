@@ -76,16 +76,14 @@ export default function ForgotPasswordPage() {
         </button>
       </form>
 
-      <div className="space-y-3 rounded-3xl border border-amber-700/50 bg-[#111827] p-7">
-        <span className="rounded-full border border-amber-600 bg-amber-950/60 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-300">
-          FASE 2 · FUTURO (UI PRONTA)
-        </span>
+      <div className="space-y-3 rounded-3xl border border-slate-800 bg-[#111827] p-7">
         <h2 className="font-display text-xl font-extrabold text-white">
-          Verificação por App Autenticador (2FA)
+          Conta com autenticação em 2 etapas (2FA)?
         </h2>
         <p className="text-xs leading-relaxed text-slate-400">
-          Na Fase 2, contas com 2FA ativo também poderão confirmar a recuperação usando o código de
-          6 dígitos do aplicativo autenticador ou códigos de reserva.
+          Redefinir a senha não desativa a 2FA. Depois de criar a nova senha, o login continua pedindo o
+          código de 6 dígitos do aplicativo autenticador. Sem acesso ao celular, use um dos códigos de
+          recuperação que você guardou ao ativar a 2FA.
         </p>
       </div>
     </div>

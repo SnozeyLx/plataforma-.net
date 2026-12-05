@@ -38,7 +38,7 @@ export type ModalState =
   | { kind: "avatar" }
   | { kind: "change-password" }
   | { kind: "sessions" }
-  | { kind: "2fa-preview" }
+  | { kind: "two-factor" }
   | { kind: "deactivate-account" }
   | { kind: "checkout"; gameSlug?: string }
   | {
@@ -174,6 +174,18 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
           const parsed = JSON.parse(raw) as CartItem[];
           if (Array.isArray(parsed)) {
             setCart(parsed);
+            // Drop games that are no longer (or never were) in the published catalog, e.g. old demo entries,
+            // so checkout never fails with "not found". Keep the cart as is if the catalog cannot be loaded.
+            if (parsed.length > 0) {
+              void apiFetch<StoreGameCard[]>("/api/platform/store/games")
+                .then((published) => {
+                  // The list is capped at 60 by the API; past that it may be partial, so do not filter.
+                  if (!active || published.length >= 60) return;
+                  const existing = new Set(published.map((game) => game.slug));
+                  setCart((current) => current.filter((item) => existing.has(item.slug)));
+                })
+                .catch(() => {});
+            }
           }
         }
       } catch {

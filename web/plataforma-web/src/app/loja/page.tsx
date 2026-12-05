@@ -40,12 +40,11 @@ function StoreCatalogInner() {
   }, [category, platform, query, user?.userId]);
 
   const mergedGames = useMemo(() => {
+    // Only games that exist in the published catalog (API). Local data only fills in missing artwork.
+    const artwork = new Map(fallbackGames.map((game) => [game.slug, toStoreGameCard(game)]));
     const bySlug = new Map<string, StoreGameCard>();
-    for (const fallback of fallbackGames) {
-      bySlug.set(fallback.slug, toStoreGameCard(fallback));
-    }
     for (const live of liveGames) {
-      const base = bySlug.get(live.slug);
+      const base = artwork.get(live.slug);
       bySlug.set(live.slug, {
         ...base,
         ...live,

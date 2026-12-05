@@ -70,6 +70,7 @@ services:
       Payments__Woovi__ChargeComment: ${WOOVI_CHARGE_COMMENT:-Recarga de carteira na plataforma}
       Payments__Woovi__WebhookPublicKeyPem: ${WOOVI_WEBHOOK_PUBLIC_KEY_PEM:-}
       Payments__Woovi__ExposeProviderErrors: ${WOOVI_DEBUG_ERRORS:-false}
+      Payments__Woovi__ReconcileIntervalSeconds: ${WOOVI_RECONCILE_INTERVAL_SECONDS:-15}
       ApiDocs__Enabled: ${API_DOCS_ENABLED:-false}
       ApiDocs__PortalPublicUrl: ${API_DOCS_PORTAL_PUBLIC_URL:-http://localhost:${WEB_PORT:-3000}}
       ApiDocs__Services__massive__Title: Massive Server

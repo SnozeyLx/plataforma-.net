@@ -11,7 +11,6 @@ import type { StoreGameDetail } from "@/lib/platform-types";
 import {
   formatPriceCents,
   getEffectivePriceCents,
-  toFallbackGameDetail,
 } from "@/lib/store-catalog";
 
 interface RequirementsBlock {
@@ -40,7 +39,7 @@ function GameDetailClient({ slug }: { slug: string }) {
     refreshWishlist,
   } = usePlatform();
 
-  const [detail, setDetail] = useState<StoreGameDetail | null>(() => toFallbackGameDetail(slug));
+  const [detail, setDetail] = useState<StoreGameDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeSlide, setActiveSlide] = useState(0);
   const [isFavorite, setIsFavorite] = useState(false);
@@ -133,9 +132,8 @@ function GameDetailClient({ slug }: { slug: string }) {
         setIsFavorite(loaded.isFavorite);
       })
       .catch(() => {
-        if (!active) return;
-        const fb = toFallbackGameDetail(slug);
-        setDetail(fb);
+        // Not in the published catalog: show "Jogo não encontrado" instead of demo data.
+        if (active) setDetail(null);
       })
       .finally(() => {
         if (active) setLoading(false);

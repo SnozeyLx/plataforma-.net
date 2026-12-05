@@ -66,6 +66,13 @@ public interface IWalletService
     /// </summary>
     Task<int> DispatchPendingWithdrawalsAsync(CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Asks Woovi for the state of recent open top-ups and applies paid or expired charges exactly like their
+    /// webhooks would (same deduplication), so a paid Pix is credited even when the webhook never arrives.
+    /// Returns how many deposits changed state.
+    /// </summary>
+    Task<int> ReconcileOpenDepositsAsync(CancellationToken cancellationToken);
+
     /// <summary>Rejects a pending withdrawal and returns the amount to the wallet.</summary>
     Task<ServiceResult<WalletWithdrawalResponse>> RejectWithdrawalAsync(
         Guid withdrawalId, Guid adminUserId, string? reason, CancellationToken cancellationToken);
@@ -96,6 +103,8 @@ public sealed class WalletService(
 
     private const string CollectorAchievementCode = "ONFIRE_COLLECTOR";
     private static readonly TimeSpan MinimumRemainingTimeToReuse = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan ReconcileLookback = TimeSpan.FromHours(24);
+    private const int ReconcileBatchSize = 50;
 
     private readonly WooviOptions woovi = configuredWoovi.Value;
     private readonly WalletOptions rules = configuredWallet.Value;
@@ -653,6 +662,117 @@ public sealed class WalletService(
             AcquiredSlugs: toBuy.Select(game => game.Slug).ToArray(),
             Message: $"Compra de {StorePricing.FormatBrl(totalCents)} concluída com o saldo da carteira. O jogo já está na sua Biblioteca."));
     }
+
+    /// <inheritdoc />
+    public async Task<int> ReconcileOpenDepositsAsync(CancellationToken cancellationToken)
+    {
+        if (!woovi.IsConfigured)
+        {
+            return 0;
+        }
+
+        var sinceUtc = timeProvider.GetUtcNow().UtcDateTime - ReconcileLookback;
+        // Pending: still payable. Expired: may have been paid just before expiry while the webhook was lost.
+        var candidates = await database.WalletDeposits
+            .AsNoTracking()
+            .Where(deposit => (deposit.Status == WalletDepositStatus.Pending || deposit.Status == WalletDepositStatus.Expired)
+                && deposit.Provider == ProviderName
+                && deposit.PixBrCode != null
+                && deposit.CreatedAtUtc >= sinceUtc)
+            .OrderByDescending(deposit => deposit.CreatedAtUtc)
+            .Take(ReconcileBatchSize)
+            .Select(deposit => new { deposit.Id, deposit.ProviderCorrelationId })
+            .ToListAsync(cancellationToken);
+        if (candidates.Count == 0)
+        {
+            return 0;
+        }
+
+        // A deposit whose final state Woovi already reported (by webhook or by an earlier round) is never asked again.
+        var finalKeys = candidates
+            .SelectMany(candidate => new[] { CompletedKey(candidate.ProviderCorrelationId), ExpiredKey(candidate.ProviderCorrelationId) })
+            .ToList();
+        var settled = (await database.PaymentWebhookEvents
+                .AsNoTracking()
+                .Where(entry => finalKeys.Contains(entry.DeduplicationKey))
+                .Select(entry => entry.DeduplicationKey)
+                .ToListAsync(cancellationToken))
+            .ToHashSet(StringComparer.Ordinal);
+
+        var changed = 0;
+        foreach (var candidate in candidates)
+        {
+            var correlationId = candidate.ProviderCorrelationId;
+            if (settled.Contains(CompletedKey(correlationId)) || settled.Contains(ExpiredKey(correlationId)))
+            {
+                continue;
+            }
+
+            WooviChargeState? charge;
+            try
+            {
+                charge = await wooviClient.GetChargeAsync(correlationId, cancellationToken);
+            }
+            catch (WooviApiException exception)
+            {
+                // Temporary failure: the next round (or the webhook) settles it.
+                logger.LogWarning(exception, "Could not read Woovi charge for deposit {DepositId}.", candidate.Id);
+                continue;
+            }
+
+            if (charge is null || !string.Equals(charge.CorrelationId, correlationId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var eventType = charge.Status?.ToUpperInvariant() switch
+            {
+                "COMPLETED" => WooviWebhookEvent.ChargeCompleted,
+                "EXPIRED" => WooviWebhookEvent.ChargeExpired,
+                _ => null
+            };
+            if (eventType is null)
+            {
+                continue;
+            }
+
+            // Same path, keys and conditional updates as the webhook: whichever arrives first wins, the other is a duplicate.
+            var result = await ProcessWooviWebhookAsync(
+                new WooviWebhookEvent(
+                    EventType: eventType,
+                    Environment: null,
+                    ChargeCorrelationId: correlationId,
+                    ChargeStatus: charge.Status,
+                    ChargeValueCents: charge.ValueCents,
+                    PixValueCents: null,
+                    TransactionId: charge.TransactionId,
+                    RefundCorrelationId: null,
+                    RefundValueCents: null,
+                    PaymentCorrelationId: null,
+                    PaymentValueCents: null,
+                    FailureReason: null,
+                    IsTestPing: false),
+                cancellationToken);
+            if (result.Outcome == WebhookProcessingOutcome.Processed)
+            {
+                logger.LogInformation(
+                    "Deposit {DepositId} reconciled with Woovi ({ChargeStatus}): {Detail}.",
+                    candidate.Id,
+                    charge.Status,
+                    result.Detail);
+                if (result.Detail is "Credited" or "Expired" or "AmountMismatch")
+                {
+                    changed++;
+                }
+            }
+        }
+
+        return changed;
+    }
+
+    private static string CompletedKey(string correlationId) => $"woovi:deposit-completed:{correlationId}";
+
+    private static string ExpiredKey(string correlationId) => $"woovi:deposit-expired:{correlationId}";
 
     /// <inheritdoc />
     public async Task<WebhookProcessingResult> ProcessWooviWebhookAsync(

@@ -12,10 +12,11 @@ import {
 } from "@/lib/platform-api";
 import type {
   FriendRequestPolicy,
+  Inventory,
   PlatformAchievementItem,
   ProfileVisibilityScope,
 } from "@/lib/platform-types";
-import { formatPriceCents, marketPreviewItems } from "@/lib/store-catalog";
+import { formatPriceCents } from "@/lib/store-catalog";
 
 type ProfileTab = "overview" | "data" | "wishlist" | "wallet";
 
@@ -51,6 +52,24 @@ export default function ProfilePage() {
   }, [user]);
 
   const effectiveAchievements = user ? achievements : [];
+
+  // Real inventory (same source as /carteira); only loaded when the wallet tab is opened.
+  const [inventory, setInventory] = useState<Inventory | null>(null);
+  useEffect(() => {
+    if (!user || tab !== "wallet") return;
+    let active = true;
+    void apiFetch<Inventory>("/api/platform/inventory")
+      .then((res) => {
+        if (active) setInventory(res);
+      })
+      .catch(() => {
+        if (active) setInventory({ totalValueCents: 0, itemCount: 0, items: [] });
+      });
+    return () => {
+      active = false;
+    };
+  }, [user, tab]);
+  const sellableItems = (inventory?.items ?? []).filter((item) => item.status === "Owned" && item.isTradable);
 
   if (loadingAuth) {
     return <div className="py-12 text-sm text-slate-400">Carregando perfil…</div>;
@@ -243,11 +262,10 @@ export default function ProfilePage() {
               </button>
               <button
                 type="button"
-                onClick={() => openModal({ kind: "2fa-preview" })}
-                className="flex w-full items-center justify-between rounded-xl border border-amber-700/60 bg-[#162033] px-4 py-2.5 text-left text-xs font-bold text-amber-200"
+                onClick={() => openModal({ kind: "two-factor" })}
+                className="w-full rounded-xl border border-slate-700 bg-[#162033] px-4 py-2.5 text-left text-xs font-bold text-slate-200 hover:border-sky-400"
               >
-                <span>Autenticação 2FA (UI Pronta)</span>
-                <span className="rounded-full bg-amber-950 px-2 py-0.5 text-[10px]">FASE 2</span>
+                Autenticação em 2 Etapas (2FA) →
               </button>
             </div>
           </aside>
@@ -296,10 +314,10 @@ export default function ProfilePage() {
               </button>
               <button
                 type="button"
-                onClick={() => openModal({ kind: "2fa-preview" })}
-                className="w-full rounded-xl border border-amber-700/70 bg-amber-950/30 py-2.5 text-xs font-bold text-amber-300"
+                onClick={() => openModal({ kind: "two-factor" })}
+                className="w-full rounded-xl border border-slate-700 bg-[#162033] py-2.5 text-xs font-bold text-slate-200"
               >
-                Configurar 2FA (Fase 2 · UI Pronta)
+                Autenticação em 2 Etapas (2FA)
               </button>
               <hr className="border-slate-800" />
               <button
@@ -376,16 +394,27 @@ export default function ProfilePage() {
               Abrir Tela Completa da Carteira →
             </Link>
           </div>
+          {inventory === null ? (
+            <p className="text-xs text-slate-400">Carregando inventário…</p>
+          ) : sellableItems.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-slate-700 p-4 text-xs text-slate-400">
+              Você ainda não tem itens para vender. Compre itens na loja ou no mercado da{" "}
+              <Link href="/carteira" className="font-bold text-sky-400">
+                Carteira
+              </Link>
+              .
+            </p>
+          ) : (
           <div className="grid gap-3 md:grid-cols-2">
-            {marketPreviewItems.slice(0, 2).map((item) => (
+            {sellableItems.slice(0, 4).map((item) => (
               <div
-                key={item.id}
+                key={item.inventoryItemId}
                 className="flex items-center justify-between rounded-xl border border-slate-800 bg-[#162033] p-4 text-xs"
               >
                 <div>
-                  <b className="text-sm text-white">{item.name}</b>
+                  <b className="text-sm text-white">{item.itemName}</b>
                   <p className="text-slate-400">
-                    {item.gameTitle} · Você possui: {item.ownedCount}
+                    {item.gameTitle} · Valor atual: {formatPriceCents(item.currentValueCents)}
                   </p>
                 </div>
                 <button
@@ -394,10 +423,10 @@ export default function ProfilePage() {
                     openModal({
                       kind: "sell-item",
                       item: {
-                        id: item.id,
-                        name: item.name,
+                        id: item.inventoryItemId,
+                        name: item.itemName,
                         gameTitle: item.gameTitle,
-                        priceCents: item.priceCents,
+                        priceCents: item.currentValueCents,
                       },
                     })
                   }
@@ -408,6 +437,7 @@ export default function ProfilePage() {
               </div>
             ))}
           </div>
+          )}
         </div>
       )}
     </div>

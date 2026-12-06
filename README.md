@@ -333,7 +333,7 @@ Opcional por conta, com aplicativo autenticador (TOTP de 6 dígitos: Google Auth
 
 **Login com 2FA ativa:** `POST /api/auth/login` com a senha certa responde `401` com `twoFactorRequired: true`, `challengeToken` e `challengeExpiresInSeconds` (300), sem tokens. O cliente envia `POST /api/auth/login/2fa` com `{ "challengeToken": "...", "code": "123456" }` (ou `recoveryCode`) e recebe os mesmos tokens do login normal. O desafio é cifrado com Data Protection, vale 5 minutos e deixa de valer se a senha mudar. Código errado conta para o bloqueio da conta (5 tentativas, 15 minutos), igual à senha. Redefinir a senha não desliga a 2FA. No portal, o desafio fica no cookie `HttpOnly` `platform_2fa_challenge` e nunca chega ao JavaScript da página. O nome mostrado no aplicativo vem de `TwoFactor:Issuer` (padrão `ON FIRE`).
 
-> **Clientes Unity e launcher:** contas sem 2FA não mudam nada. Quem ativar a 2FA só consegue entrar por clientes que implementem o segundo passo acima; os clientes atuais recebem `401` com o título `Two-factor authentication required.`. O WebGL não é afetado, porque usa a sessão do portal (`/api/auth/game-token`).
+> **Clientes:** o launcher (tela "Verificação em 2 etapas" depois da senha) e a janela de login de desenvolvimento do Unity (`Poker Party/Platform Login...`) fazem o segundo passo, com código do aplicativo ou de recuperação. O jogo desktop recebe a sessão do launcher e o WebGL usa a sessão do portal (`/api/auth/game-token`), então nenhum deles pede o código de novo. Clientes antigos recebem `401` com o título `Two-factor authentication required.`.
 
 ## Frontend Next.js
 

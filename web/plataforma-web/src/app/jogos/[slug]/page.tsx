@@ -85,6 +85,28 @@ function formatReleaseDate(value: string | null): string {
     : date.toLocaleDateString("pt-BR", { day: "2-digit", month: "short", year: "numeric" });
 }
 
+// Os jogos WebGL são feitos para paisagem; em tela cheia no celular travamos a orientação
+// (Android/Chrome aceita; o iOS ignora e o próprio jogo mostra o aviso "gire o celular").
+type LockableOrientation = ScreenOrientation & { lock?: (o: string) => Promise<void> };
+
+async function lockLandscape() {
+  if (typeof window === "undefined" || !window.matchMedia("(pointer: coarse)").matches) return;
+  const orientation = screen.orientation as LockableOrientation | undefined;
+  try {
+    await orientation?.lock?.("landscape");
+  } catch {
+    // Navegador sem suporte: o aviso dentro do jogo cobre esse caso.
+  }
+}
+
+function unlockOrientation() {
+  try {
+    screen.orientation?.unlock?.();
+  } catch {
+    // ignore
+  }
+}
+
 export default function GameDetailPage() {
   const params = useParams<{ slug: string }>();
   const slug = decodeURIComponent(params.slug);
@@ -166,7 +188,9 @@ function GameDetailClient({ slug }: { slug: string }) {
 
   useEffect(() => {
     function onFullscreenChange() {
-      setIsFullscreen(document.fullscreenElement === playerContainerRef.current);
+      const active = document.fullscreenElement === playerContainerRef.current;
+      setIsFullscreen(active);
+      if (!active) unlockOrientation();
     }
     document.addEventListener("fullscreenchange", onFullscreenChange);
     return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
@@ -510,6 +534,7 @@ function GameDetailClient({ slug }: { slug: string }) {
         return;
       }
       await playerContainerRef.current.requestFullscreen();
+      await lockLandscape();
     } catch {
       // Ignore fullscreen denial cleanly.
     }

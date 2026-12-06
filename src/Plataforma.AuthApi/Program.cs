@@ -172,6 +172,7 @@ builder.Services.AddAuthorization();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IPlayerPresenceTracker, PlayerPresenceTracker>();
 builder.Services.AddScoped<ITokenService, TokenService>();
+builder.Services.AddSingleton<ITwoFactorChallengeService, TwoFactorChallengeService>();
 builder.Services.AddScoped<PokerWalletService>();
 builder.Services.AddScoped<IFriendService, FriendService>();
 builder.Services.AddScoped<IFriendChatService, FriendChatService>();
@@ -186,6 +187,7 @@ builder.Services.AddScoped<IItemMarketService, ItemMarketService>();
 builder.Services.AddScoped<IChipTableService, ChipTableService>();
 builder.Services.AddHostedService<ChipSessionSweeper>();
 builder.Services.AddHostedService<WithdrawalDispatchService>();
+builder.Services.AddHostedService<DepositReconciliationService>();
 builder.Services.AddHttpClient<IWooviClient, WooviClient>((services, client) =>
     client.Timeout = TimeSpan.FromSeconds(services.GetRequiredService<IOptions<WooviOptions>>().Value.RequestTimeoutSeconds));
 builder.Services.AddHttpClient(WooviWebhookKeyProvider.HttpClientName, client =>
@@ -216,6 +218,7 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
     .WithTags("Health")
     .WithSummary("Check that the API is up");
 app.MapAuthEndpoints();
+app.MapTwoFactorEndpoints();
 app.MapPokerWalletEndpoints();
 app.MapProfileEndpoints();
 app.MapFriendEndpoints();

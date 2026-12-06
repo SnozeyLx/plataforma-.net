@@ -257,7 +257,8 @@ O portal mostra tudo em `/carteira`: saldo, valor do inventário, mercado, extra
 - Todo movimento de saldo passa pelo `WalletLedger`, dentro de uma transação, junto com o que ele paga (jogo liberado, item transferido). Se uma parte falha, nada é gravado.
 - Débitos usam um `UPDATE` condicional (`saldo >= valor`). Duas compras simultâneas não conseguem gastar o mesmo saldo.
 - A venda no mercado debita o comprador, credita o vendedor com o valor menos a taxa e transfere o item em uma única transação. Só um comprador consegue tirar o anúncio do estado `Active`.
-- O saldo só entra com o webhook `OPENPIX:CHARGE_COMPLETED` **assinado** (RSA-SHA256 sobre o corpo bruto, chaves publicadas pela Woovi) e com o valor igual ao da recarga. O navegador nunca confirma pagamento.
+- O saldo só entra com o webhook `OPENPIX:CHARGE_COMPLETED` **assinado** (RSA-SHA256 sobre o corpo bruto, chaves publicadas pela Woovi) ou com a **conferência direta na Woovi**, e com o valor igual ao da recarga. O navegador nunca confirma pagamento.
+- **Conferência sem webhook:** a cada `WOOVI_RECONCILE_INTERVAL_SECONDS` (padrão 15 s; `0` desliga) a API consulta `GET /api/v1/charge/{correlationID}` das recargas `Pending`/`Expired` das últimas 24 h e aplica `COMPLETED`/`EXPIRED` pelo mesmo caminho do webhook, com a mesma chave anti-duplicidade. Assim a recarga muda de estado mesmo se o webhook atrasar, se perder ou não estiver cadastrado (por exemplo, em desenvolvimento sem o relay), e nunca é creditada duas vezes.
 - Os preços com desconto usam a mesma conta inteira no portal e na API, então o valor exibido é exatamente o debitado.
 
 **Antifraude (depósito + mercado + saque é um caminho clássico de lavagem):**
@@ -318,6 +319,20 @@ O portal mostra tudo em `/carteira`: saldo, valor do inventário, mercado, extra
 - `GET /api/auth/me` — retorna a conta associada a um access token Bearer válido.
 
 Refresh tokens são aleatórios, armazenados somente como hash SHA-256 e rotacionados em transação. Reutilização detectada revoga a família. O logout impede novas renovações, mas um access token JWT já emitido continua válido até expirar.
+
+### Autenticação em 2 etapas (2FA)
+
+Opcional por conta, com aplicativo autenticador (TOTP de 6 dígitos: Google Authenticator, Microsoft Authenticator, Authy) e 10 códigos de recuperação de uso único. Usa o armazenamento do ASP.NET Identity (`AspNetUsers.TwoFactorEnabled` e `AspNetUserTokens`); não há migration. No portal: **Perfil → Autenticação em 2 Etapas (2FA)**.
+
+- `GET /api/auth/2fa` — se está ativa e quantos códigos de recuperação restam.
+- `POST /api/auth/2fa/setup` — gera uma chave nova e o QR code (`qrCodeDataUri`). A 2FA continua desligada até a confirmação.
+- `POST /api/auth/2fa/enable` com `{ "code": "123456" }` — confirma o código, liga a 2FA e devolve os códigos de recuperação (mostrados uma única vez).
+- `POST /api/auth/2fa/recovery-codes` com `{ "code": "123456" }` — troca todos os códigos de recuperação.
+- `POST /api/auth/2fa/disable` com a senha e `code` ou `recoveryCode` — desliga e descarta a chave.
+
+**Login com 2FA ativa:** `POST /api/auth/login` com a senha certa responde `401` com `twoFactorRequired: true`, `challengeToken` e `challengeExpiresInSeconds` (300), sem tokens. O cliente envia `POST /api/auth/login/2fa` com `{ "challengeToken": "...", "code": "123456" }` (ou `recoveryCode`) e recebe os mesmos tokens do login normal. O desafio é cifrado com Data Protection, vale 5 minutos e deixa de valer se a senha mudar. Código errado conta para o bloqueio da conta (5 tentativas, 15 minutos), igual à senha. Redefinir a senha não desliga a 2FA. No portal, o desafio fica no cookie `HttpOnly` `platform_2fa_challenge` e nunca chega ao JavaScript da página. O nome mostrado no aplicativo vem de `TwoFactor:Issuer` (padrão `ON FIRE`).
+
+> **Clientes Unity e launcher:** contas sem 2FA não mudam nada. Quem ativar a 2FA só consegue entrar por clientes que implementem o segundo passo acima; os clientes atuais recebem `401` com o título `Two-factor authentication required.`. O WebGL não é afetado, porque usa a sessão do portal (`/api/auth/game-token`).
 
 ## Frontend Next.js
 

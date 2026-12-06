@@ -15,6 +15,9 @@ export interface CurrentUserResponse {
 
 export const accessTokenCookie = "platform_access";
 export const refreshTokenCookie = "platform_refresh";
+/** Short-lived 2FA login challenge, kept server-side only (HttpOnly) between the password and code steps. */
+export const twoFactorChallengeCookie = "platform_2fa_challenge";
+const twoFactorChallengePath = "/api/auth/login";
 
 export async function requestAuthApi(
   path: string,
@@ -122,6 +125,51 @@ export function setAuthCookies(
     path: "/",
     expires: new Date(tokens.refreshTokenExpiresAtUtc),
   });
+}
+
+export function setTwoFactorChallengeCookie(
+  response: NextResponse,
+  challengeToken: string,
+  expiresInSeconds: number,
+): void {
+  response.cookies.set(twoFactorChallengeCookie, challengeToken, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "strict",
+    // Only sent to /api/auth/login and /api/auth/login/2fa.
+    path: twoFactorChallengePath,
+    maxAge: Math.max(30, Math.min(expiresInSeconds, 600)),
+  });
+}
+
+export function clearTwoFactorChallengeCookie(response: NextResponse): void {
+  response.cookies.set(twoFactorChallengeCookie, "", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "strict",
+    path: twoFactorChallengePath,
+    maxAge: 0,
+  });
+}
+
+/** Reads the 2FA challenge the Auth API returns (401 problem) when the password is right but a code is needed. */
+export function readTwoFactorChallenge(
+  payload: unknown,
+): { challengeToken: string; expiresInSeconds: number } | null {
+  if (typeof payload !== "object" || payload === null) {
+    return null;
+  }
+
+  const problem = payload as Record<string, unknown>;
+  if (problem.twoFactorRequired !== true || typeof problem.challengeToken !== "string") {
+    return null;
+  }
+
+  return {
+    challengeToken: problem.challengeToken,
+    expiresInSeconds:
+      typeof problem.challengeExpiresInSeconds === "number" ? problem.challengeExpiresInSeconds : 300,
+  };
 }
 
 export function clearAuthCookies(response: NextResponse): void {

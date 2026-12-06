@@ -116,6 +116,99 @@ public sealed class WalletServiceTests
         Assert.AreEqual(5000, await fixture.Database.BalanceAsync(userId));
     }
 
+    // ---------- Reconciliation with Woovi (webhook missing) ----------
+
+    [TestMethod]
+    public async Task Reconcile_PaidChargeWithoutWebhook_CreditsOnce_AndLateWebhookIsDuplicate()
+    {
+        var deposit = (await fixture.WithWalletAsync(wallet => wallet.CreateDepositAsync(userId, 5000, default))).Value!;
+        fixture.Woovi.ChargeStatuses[deposit.DepositId.ToString()] = "COMPLETED";
+
+        var changed = await ReconcileAsync();
+        var lookupsAfterFirstRound = fixture.Woovi.ChargeLookups.Count;
+        var again = await ReconcileAsync();
+        var lateWebhook = await ProcessAsync(ChargeCompleted(deposit.DepositId, 5000));
+
+        Assert.AreEqual(1, changed);
+        Assert.AreEqual(0, again);
+        Assert.HasCount(lookupsAfterFirstRound, fixture.Woovi.ChargeLookups, "A settled deposit must not be asked again.");
+        Assert.AreEqual(WebhookProcessingOutcome.Duplicate, lateWebhook.Outcome);
+        Assert.AreEqual(5000, await fixture.Database.BalanceAsync(userId));
+        var current = await fixture.WithWalletAsync(wallet => wallet.GetDepositAsync(userId, deposit.DepositId, default));
+        Assert.AreEqual(WalletDepositStatus.Completed, current!.Status);
+    }
+
+    [TestMethod]
+    public async Task Reconcile_AfterWebhookCredited_DoesNotAskWoovi()
+    {
+        var deposit = await CompletedDepositAsync(5000);
+        fixture.Woovi.ChargeStatuses[deposit.ToString()] = "COMPLETED";
+
+        var changed = await ReconcileAsync();
+
+        Assert.AreEqual(0, changed);
+        Assert.IsEmpty(fixture.Woovi.ChargeLookups);
+        Assert.AreEqual(5000, await fixture.Database.BalanceAsync(userId));
+    }
+
+    [TestMethod]
+    public async Task Reconcile_ActiveCharge_StaysPendingAndIsCheckedAgain()
+    {
+        var deposit = (await fixture.WithWalletAsync(wallet => wallet.CreateDepositAsync(userId, 5000, default))).Value!;
+
+        var first = await ReconcileAsync();
+        var second = await ReconcileAsync();
+
+        Assert.AreEqual(0, first + second);
+        Assert.HasCount(2, fixture.Woovi.ChargeLookups);
+        var current = await fixture.WithWalletAsync(wallet => wallet.GetDepositAsync(userId, deposit.DepositId, default));
+        Assert.AreEqual(WalletDepositStatus.Pending, current!.Status);
+    }
+
+    [TestMethod]
+    public async Task Reconcile_ExpiredAtWoovi_MarksExpiredAndStopsAsking()
+    {
+        var deposit = (await fixture.WithWalletAsync(wallet => wallet.CreateDepositAsync(userId, 5000, default))).Value!;
+        fixture.Woovi.ChargeStatuses[deposit.DepositId.ToString()] = "EXPIRED";
+
+        var changed = await ReconcileAsync();
+        await ReconcileAsync();
+
+        Assert.AreEqual(1, changed);
+        Assert.HasCount(1, fixture.Woovi.ChargeLookups);
+        var current = await fixture.WithWalletAsync(wallet => wallet.GetDepositAsync(userId, deposit.DepositId, default));
+        Assert.AreEqual(WalletDepositStatus.Expired, current!.Status);
+        Assert.AreEqual(0, await fixture.Database.BalanceAsync(userId));
+    }
+
+    [TestMethod]
+    public async Task Reconcile_PaidJustBeforeLocalExpiry_StillCredits()
+    {
+        var deposit = (await fixture.WithWalletAsync(wallet => wallet.CreateDepositAsync(userId, 5000, default))).Value!;
+        fixture.Clock.Advance(TimeSpan.FromSeconds(fixture.WooviOptions.ChargeExpiresInSeconds + 5));
+        var locallyExpired = await fixture.WithWalletAsync(wallet => wallet.GetDepositAsync(userId, deposit.DepositId, default));
+        fixture.Woovi.ChargeStatuses[deposit.DepositId.ToString()] = "COMPLETED";
+
+        var changed = await ReconcileAsync();
+
+        Assert.AreEqual(WalletDepositStatus.Expired, locallyExpired!.Status);
+        Assert.AreEqual(1, changed);
+        Assert.AreEqual(5000, await fixture.Database.BalanceAsync(userId));
+    }
+
+    [TestMethod]
+    public async Task Reconcile_WooviUnreachable_KeepsPending()
+    {
+        var deposit = (await fixture.WithWalletAsync(wallet => wallet.CreateDepositAsync(userId, 5000, default))).Value!;
+        fixture.Woovi.FailChargeLookups = true;
+
+        var changed = await ReconcileAsync();
+
+        Assert.AreEqual(0, changed);
+        var current = await fixture.WithWalletAsync(wallet => wallet.GetDepositAsync(userId, deposit.DepositId, default));
+        Assert.AreEqual(WalletDepositStatus.Pending, current!.Status);
+    }
+
     [TestMethod]
     public async Task DepositRefund_DebitsTheBalance()
     {
@@ -481,6 +574,9 @@ public sealed class WalletServiceTests
 
     private Task<ServiceResult<Plataforma.AuthApi.Contracts.WalletWithdrawalResponse>> RequestWithdrawalAsync(int cents) =>
         fixture.WithWalletAsync(wallet => wallet.RequestWithdrawalAsync(userId, cents, "123.456.789-09", "CPF", default));
+
+    private Task<int> ReconcileAsync() =>
+        fixture.WithWalletAsync(wallet => wallet.ReconcileOpenDepositsAsync(default));
 
     private Task<WebhookProcessingResult> ProcessAsync(WooviWebhookEvent webhookEvent) =>
         fixture.WithWalletAsync(wallet => wallet.ProcessWooviWebhookAsync(webhookEvent, default));

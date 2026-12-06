@@ -38,7 +38,7 @@ export type ModalState =
   | { kind: "avatar" }
   | { kind: "change-password" }
   | { kind: "sessions" }
-  | { kind: "2fa-preview" }
+  | { kind: "two-factor" }
   | { kind: "deactivate-account" }
   | { kind: "checkout"; gameSlug?: string; step?: "cart" | "payment" }
   | {

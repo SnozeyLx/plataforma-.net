@@ -188,6 +188,27 @@ internal sealed class FakeWooviClient : IWooviClient
             null));
     }
 
+    /// <summary>State Woovi reports for a charge, by correlation ID. Created charges without an entry are ACTIVE.</summary>
+    public Dictionary<string, string> ChargeStatuses { get; } = [];
+
+    public List<string> ChargeLookups { get; } = [];
+
+    public bool FailChargeLookups { get; set; }
+
+    public Task<WooviChargeState?> GetChargeAsync(string correlationId, CancellationToken cancellationToken)
+    {
+        ChargeLookups.Add(correlationId);
+        if (FailChargeLookups)
+        {
+            throw new WooviApiException("timeout");
+        }
+
+        var created = Charges.LastOrDefault(charge => charge.CorrelationId == correlationId);
+        return Task.FromResult(created is null
+            ? null
+            : new WooviChargeState(correlationId, ChargeStatuses.GetValueOrDefault(correlationId, "ACTIVE"), created.ValueCents, "tx-reconciled"));
+    }
+
     public Task<WooviPayment> CreatePaymentAsync(WooviCreatePaymentRequest request, CancellationToken cancellationToken)
     {
         Payments.Add(request);

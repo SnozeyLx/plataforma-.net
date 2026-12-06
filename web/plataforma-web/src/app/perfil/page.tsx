@@ -245,11 +245,10 @@ export default function ProfilePage() {
               </button>
               <button
                 type="button"
-                onClick={() => openModal({ kind: "2fa-preview" })}
-                className="flex w-full items-center justify-between rounded-xl border border-amber-700/60 bg-[#162033] px-4 py-2.5 text-left text-xs font-bold text-amber-200"
+                onClick={() => openModal({ kind: "two-factor" })}
+                className="w-full rounded-xl border border-slate-700 bg-[#162033] px-4 py-2.5 text-left text-xs font-bold text-slate-200 hover:border-sky-400"
               >
-                <span>Autenticação 2FA (UI Pronta)</span>
-                <span className="rounded-full bg-amber-950 px-2 py-0.5 text-[10px]">FASE 2</span>
+                Autenticação em 2 Etapas (2FA) →
               </button>
             </div>
           </aside>
@@ -301,10 +300,10 @@ export default function ProfilePage() {
               </button>
               <button
                 type="button"
-                onClick={() => openModal({ kind: "2fa-preview" })}
-                className="w-full rounded-xl border border-amber-700/70 bg-amber-950/30 py-2.5 text-xs font-bold text-amber-300"
+                onClick={() => openModal({ kind: "two-factor" })}
+                className="w-full rounded-xl border border-slate-700 bg-[#162033] py-2.5 text-xs font-bold text-slate-200"
               >
-                Configurar 2FA (Fase 2 · UI Pronta)
+                Autenticação em 2 Etapas (2FA)
               </button>
               <hr className="border-slate-800" />
               <button

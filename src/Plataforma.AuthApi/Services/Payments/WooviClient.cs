@@ -21,6 +21,9 @@ public sealed record WooviCharge(
     string? PaymentLinkUrl,
     DateTimeOffset? ExpiresAt);
 
+/// <summary>Current state of a charge, as Woovi reports it when queried (<c>ACTIVE</c>, <c>COMPLETED</c> or <c>EXPIRED</c>).</summary>
+public sealed record WooviChargeState(string CorrelationId, string? Status, int ValueCents, string? TransactionId);
+
 /// <summary>Request to pay a Pix key (wallet withdrawal).</summary>
 /// <param name="AutoApprove">
 /// <c>true</c>: Woovi sends the Pix at once. <c>false</c>: the payment waits for approval in the Woovi panel.
@@ -71,6 +74,9 @@ public interface IWooviClient
     /// <summary>Creates a dynamic Pix charge.</summary>
     Task<WooviCharge> CreateChargeAsync(WooviCreateChargeRequest request, CancellationToken cancellationToken);
 
+    /// <summary>Reads the current state of a charge by its correlation ID. Returns <c>null</c> when Woovi does not know it.</summary>
+    Task<WooviChargeState?> GetChargeAsync(string correlationId, CancellationToken cancellationToken);
+
     /// <summary>Creates a Pix payment to a key (auto-approved or pending in the Woovi panel). Confirmation arrives by webhook.</summary>
     Task<WooviPayment> CreatePaymentAsync(WooviCreatePaymentRequest request, CancellationToken cancellationToken);
 }
@@ -87,6 +93,7 @@ public sealed class WooviClient(
     public async Task<WooviCharge> CreateChargeAsync(WooviCreateChargeRequest request, CancellationToken cancellationToken)
     {
         var body = await SendAsync(
+            HttpMethod.Post,
             options.ChargePath,
             new
             {
@@ -123,9 +130,32 @@ public sealed class WooviClient(
     }
 
     /// <inheritdoc />
+    public async Task<WooviChargeState?> GetChargeAsync(string correlationId, CancellationToken cancellationToken)
+    {
+        string body;
+        try
+        {
+            body = await SendAsync(
+                HttpMethod.Get,
+                $"{options.ChargePath.TrimEnd('/')}/{Uri.EscapeDataString(correlationId)}",
+                payload: null,
+                correlationId,
+                cancellationToken);
+        }
+        catch (WooviApiException exception) when (exception.StatusCode == 404)
+        {
+            return null;
+        }
+
+        return ParseChargeState(body)
+            ?? throw new WooviApiException("Woovi returned an unreadable charge.");
+    }
+
+    /// <inheritdoc />
     public async Task<WooviPayment> CreatePaymentAsync(WooviCreatePaymentRequest request, CancellationToken cancellationToken)
     {
         var body = await SendAsync(
+            HttpMethod.Post,
             options.PaymentPath,
             new
             {
@@ -186,6 +216,26 @@ public sealed class WooviClient(
     }
 
     /// <summary>
+    /// Reads a charge's state from <c>{ "charge": { ... } }</c> or a bare charge object.
+    /// </summary>
+    internal static WooviChargeState? ParseChargeState(string json)
+    {
+        using var document = TryParse(json);
+        if (document is null)
+        {
+            return null;
+        }
+
+        var root = document.RootElement;
+        var charge = root.TryGetProperty("charge", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : root;
+        var correlationId = GetString(charge, "correlationID");
+        var value = GetInt(charge, "value");
+        return correlationId is null || value is null
+            ? null
+            : new WooviChargeState(correlationId, GetString(charge, "status"), value.Value, GetString(charge, "transactionID"));
+    }
+
+    /// <summary>
     /// Reads a payment from <c>{ "payment": { ... } }</c>.
     /// </summary>
     internal static WooviPayment? ParsePayment(string json)
@@ -235,7 +285,7 @@ public sealed class WooviClient(
             ? value
             : null;
 
-    private async Task<string> SendAsync(string path, object payload, string correlationId, CancellationToken cancellationToken)
+    private async Task<string> SendAsync(HttpMethod method, string path, object? payload, string correlationId, CancellationToken cancellationToken)
     {
         if (!options.IsConfigured)
         {
@@ -243,12 +293,15 @@ public sealed class WooviClient(
         }
 
         using var message = new HttpRequestMessage(
-            HttpMethod.Post,
+            method,
             new Uri(new Uri(options.BaseUrl.TrimEnd('/') + "/"), path.TrimStart('/')));
         // Woovi expects the raw AppID, without a scheme such as "Bearer".
         message.Headers.TryAddWithoutValidation("Authorization", options.AppId);
         message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        message.Content = JsonContent.Create(payload);
+        if (payload is not null)
+        {
+            message.Content = JsonContent.Create(payload);
+        }
 
         HttpResponseMessage response;
         try

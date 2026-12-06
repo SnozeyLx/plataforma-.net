@@ -26,6 +26,10 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  // Second step (2FA): shown when the password is right and the account has 2FA on.
+  const [needsCode, setNeedsCode] = useState(false);
+  const [useRecoveryCode, setUseRecoveryCode] = useState(false);
+  const [code, setCode] = useState("");
 
   useEffect(() => {
     if (user) {
@@ -39,7 +43,7 @@ export default function LoginPage() {
     setErrorMsg("");
 
     try {
-      await apiFetch("/api/auth/login", {
+      const result = await apiFetch<{ authenticated?: boolean; twoFactorRequired?: boolean }>("/api/auth/login", {
         method: "POST",
         body: JSON.stringify({
           email: email.trim(),
@@ -47,9 +51,14 @@ export default function LoginPage() {
           clientPlatform: "Web",
         }),
       });
-      await refreshSession();
-      pushToast({ title: "Bem-vindo de volta à ON FIRE!", tone: "success" });
-      router.replace(getSafeNextPath());
+      if (result?.twoFactorRequired) {
+        setPassword("");
+        setCode("");
+        setUseRecoveryCode(false);
+        setNeedsCode(true);
+        return;
+      }
+      await finishLogin();
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : "E-mail ou senha inválidos.",
@@ -57,6 +66,41 @@ export default function LoginPage() {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function finishLogin() {
+    await refreshSession();
+    pushToast({ title: "Bem-vindo de volta à ON FIRE!", tone: "success" });
+    router.replace(getSafeNextPath());
+  }
+
+  async function handleCodeSubmit(e: FormEvent) {
+    e.preventDefault();
+    setSubmitting(true);
+    setErrorMsg("");
+
+    try {
+      await apiFetch("/api/auth/login/2fa", {
+        method: "POST",
+        body: JSON.stringify(useRecoveryCode ? { recoveryCode: code.trim() } : { code: code.replace(/\s/g, "") }),
+      });
+      await finishLogin();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Código inválido.";
+      if (message.startsWith("A verificação expirou")) {
+        setNeedsCode(false);
+      }
+      setErrorMsg(message);
+      setCode("");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function backToPassword() {
+    setNeedsCode(false);
+    setCode("");
+    setErrorMsg("");
   }
 
   return (
@@ -73,11 +117,70 @@ export default function LoginPage() {
           conquistas e converse com seus amigos em tempo real.
         </p>
         <div className="rounded-2xl border border-slate-800 bg-[#111827] p-4 text-xs text-slate-400">
-          <b className="text-sky-400">Segurança em evolução:</b> Autenticação em 2 etapas (2FA) já
-          possui fluxo visual pronto para ativação na Fase 2.
+          <b className="text-sky-400">Proteja sua conta:</b> ative a autenticação em 2 etapas (2FA) em
+          Perfil → Segurança. Depois disso, além da senha, o login pede o código do seu aplicativo
+          autenticador.
         </div>
       </div>
 
+      {needsCode ? (
+        <form
+          onSubmit={handleCodeSubmit}
+          className="space-y-4 rounded-3xl border border-slate-800 bg-[#111827] p-7 shadow-2xl"
+        >
+          <h2 className="font-display text-2xl font-extrabold text-white">Verificação em 2 etapas</h2>
+          <p className="text-xs leading-relaxed text-slate-400">
+            {useRecoveryCode
+              ? "Digite um dos seus códigos de recuperação. Cada código funciona uma única vez."
+              : "Abra o aplicativo autenticador no celular e digite o código de 6 dígitos da ON FIRE."}
+          </p>
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-slate-300">
+              {useRecoveryCode ? "Código de recuperação" : "Código do aplicativo"}
+            </label>
+            <input
+              key={useRecoveryCode ? "recovery" : "totp"}
+              required
+              autoFocus
+              autoComplete="one-time-code"
+              inputMode={useRecoveryCode ? "text" : "numeric"}
+              maxLength={useRecoveryCode ? 32 : 7}
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              placeholder={useRecoveryCode ? "XXXXX-XXXXX" : "000000"}
+              className="w-full rounded-xl border border-slate-700 bg-[#162033] px-4 py-3 text-center font-mono text-lg tracking-[0.3em] text-white outline-none focus:border-sky-400"
+            />
+          </div>
+          {errorMsg && (
+            <p className="rounded-xl border border-rose-800 bg-rose-950/50 px-3.5 py-2 text-xs text-rose-300">
+              {errorMsg}
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full rounded-xl bg-orange-500 py-3 text-sm font-extrabold text-slate-950 hover:bg-orange-400"
+          >
+            {submitting ? "Verificando…" : "Confirmar e Entrar"}
+          </button>
+          <div className="flex items-center justify-between text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setUseRecoveryCode((current) => !current);
+                setCode("");
+                setErrorMsg("");
+              }}
+              className="font-semibold text-sky-400 hover:underline"
+            >
+              {useRecoveryCode ? "Usar o código do aplicativo" : "Sem acesso ao celular? Usar código de recuperação"}
+            </button>
+            <button type="button" onClick={backToPassword} className="text-slate-400 hover:text-white">
+              ← Voltar
+            </button>
+          </div>
+        </form>
+      ) : (
       <form
         onSubmit={handleSubmit}
         className="space-y-4 rounded-3xl border border-slate-800 bg-[#111827] p-7 shadow-2xl"
@@ -129,6 +232,7 @@ export default function LoginPage() {
           </Link>
         </p>
       </form>
+      )}
     </div>
   );
 }

@@ -265,6 +265,7 @@ O portal mostra tudo em `/carteira`: saldo, valor do inventário, mercado, extra
 
 - O preço de um anúncio fica entre 50% e 300% do valor de referência (configurável).
 - Há limites por saque e por dia.
+- **Os saques exigem a 2FA** (`WALLET_WITHDRAWALS_REQUIRE_TWO_FACTOR=true`): a conta precisa estar com a autenticação em 2 etapas ativa e o pedido leva o código atual do aplicativo (`twoFactorCode`). Sem 2FA a API responde `403` com `twoFactorSetupRequired`; código errado responde `400` com `twoFactorCodeInvalid` e conta para o bloqueio da conta. Assim, só a senha não tira dinheiro da carteira.
 - **Os saques exigem aprovação de um administrador** (`WALLET_WITHDRAWALS_REQUIRE_APPROVAL=true`). O valor fica reservado ao pedir. A tela de revisão mostra quanto o jogador depositou e vendeu nos últimos 30 dias.
 - Se a Woovi recusar o pagamento, o valor volta para a carteira. Se ela não responder (timeout), o saque fica em `RequiresReview` **sem devolver**, porque o Pix pode ter saído. Confira no painel da Woovi antes de agir.
 

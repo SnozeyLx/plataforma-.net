@@ -124,6 +124,34 @@ public sealed class TwoFactorEndToEndTests
     }
 
     [TestMethod]
+    public async Task Withdrawal_NeedsTwoFactorOnAndCurrentCode()
+    {
+        var account = Authenticated(await LoginTokensAsync());
+        object Withdrawal(string? code) => new { amountCents = 5_000, pixKey = Email, pixKeyType = "EMAIL", twoFactorCode = code };
+
+        // Without 2FA: refused before touching the wallet, with a flag the portal uses to send the player to the setup.
+        var noTwoFactor = await account.PostAsJsonAsync("/api/wallet/withdrawals", Withdrawal(null));
+        Assert.AreEqual(HttpStatusCode.Forbidden, noTwoFactor.StatusCode);
+        Assert.IsTrue((await noTwoFactor.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("twoFactorSetupRequired").GetBoolean());
+
+        var secret = await EnableAsync(account);
+
+        // 2FA on: no code or a wrong code is refused.
+        foreach (var code in new string?[] { null, "000000" })
+        {
+            var refused = await account.PostAsJsonAsync("/api/wallet/withdrawals", Withdrawal(code));
+            Assert.AreEqual(HttpStatusCode.BadRequest, refused.StatusCode);
+            Assert.IsTrue((await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("twoFactorCodeInvalid").GetBoolean());
+        }
+
+        // The current code passes the 2FA gate and reaches the wallet rules (here: no balance), never the 2FA errors.
+        var passed = await account.PostAsJsonAsync("/api/wallet/withdrawals", Withdrawal(Totp(secret)));
+        Assert.AreNotEqual(HttpStatusCode.Forbidden, passed.StatusCode);
+        var body = await passed.Content.ReadAsStringAsync();
+        Assert.IsFalse(body.Contains("twoFactor", StringComparison.Ordinal), body);
+    }
+
+    [TestMethod]
     public async Task Disable_RequiresPasswordAndCode_ThenLoginIsDirectAgain()
     {
         var account = Authenticated(await LoginTokensAsync());

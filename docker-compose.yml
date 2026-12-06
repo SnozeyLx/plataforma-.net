@@ -99,6 +99,7 @@ services:
       Wallet__MaxDepositCents: ${WALLET_MAX_DEPOSIT_CENTS:-100000}
       Wallet__WithdrawalsEnabled: ${WALLET_WITHDRAWALS_ENABLED:-true}
       Wallet__WithdrawalsRequireApproval: ${WALLET_WITHDRAWALS_REQUIRE_APPROVAL:-true}
+      Wallet__WithdrawalsRequireTwoFactor: ${WALLET_WITHDRAWALS_REQUIRE_TWO_FACTOR:-true}
       Wallet__PayoutMode: ${WALLET_PAYOUT_MODE:-Manual}
       Wallet__MinWithdrawalCents: ${WALLET_MIN_WITHDRAWAL_CENTS:-1000}
       Wallet__MaxWithdrawalCents: ${WALLET_MAX_WITHDRAWAL_CENTS:-200000}

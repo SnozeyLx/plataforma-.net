@@ -341,6 +341,8 @@ export interface WalletLimits {
   marketFeePercent: number;
   listingMinPercentOfReference: number;
   listingMaxPercentOfReference: number;
+  /** Withdrawals need 2FA on and the current authenticator code. */
+  withdrawalsRequireTwoFactor: boolean;
 }
 
 export interface WalletSummary {

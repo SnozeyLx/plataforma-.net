@@ -61,8 +61,8 @@ public static class TwoFactorEndpoints
             .RequireRateLimiting("strict")
             .Accepts<TwoFactorCodeRequest>("application/json")
             .Produces<TwoFactorRecoveryCodesResponse>()
+            // ProducesValidationProblem already documents 400 (a second 400 breaks the OpenAPI document).
             .ProducesValidationProblem()
-            .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status409Conflict);
 
         group.MapPost("/recovery-codes", RegenerateRecoveryCodesAsync)
@@ -350,7 +350,8 @@ public static class TwoFactorEndpoints
         return false;
     }
 
-    private static Task<bool> VerifyAuthenticatorCodeAsync(
+    /// <summary>Checks a 6-digit authenticator code (spaces and dashes tolerated). Also used to confirm withdrawals.</summary>
+    internal static Task<bool> VerifyAuthenticatorCodeAsync(
         UserManager<ApplicationUser> userManager,
         ApplicationUser user,
         string code)

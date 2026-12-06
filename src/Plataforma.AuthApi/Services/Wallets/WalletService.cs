@@ -148,7 +148,8 @@ public sealed class WalletService(
                 rules.DailyWithdrawalLimitCents,
                 rules.MarketFeePercent,
                 rules.ListingMinPercentOfReference,
-                rules.ListingMaxPercentOfReference));
+                rules.ListingMaxPercentOfReference,
+                rules.WithdrawalsRequireTwoFactor));
     }
 
     /// <inheritdoc />

@@ -23,7 +23,8 @@ public sealed record WalletLimitsResponse(
     int DailyWithdrawalLimitCents,
     int MarketFeePercent,
     int ListingMinPercentOfReference,
-    int ListingMaxPercentOfReference);
+    int ListingMaxPercentOfReference,
+    bool WithdrawalsRequireTwoFactor);
 
 /// <summary>One statement line.</summary>
 public sealed record WalletTransactionResponse(
@@ -79,7 +80,11 @@ public sealed record AdminWithdrawalResponse(
 public sealed record CreateDepositRequest(int AmountCents);
 
 /// <summary>Request body to withdraw to a Pix key.</summary>
-public sealed record CreateWithdrawalRequest(int AmountCents, string? PixKey, string? PixKeyType);
+/// <summary>
+/// Request body to withdraw. <c>TwoFactorCode</c>: current 6-digit authenticator code, required when
+/// <c>Wallet:WithdrawalsRequireTwoFactor</c> is on (recovery codes are only for login).
+/// </summary>
+public sealed record CreateWithdrawalRequest(int AmountCents, string? PixKey, string? PixKeyType, string? TwoFactorCode = null);
 
 /// <summary>Request body to approve a withdrawal. <c>EndToEndId</c>: Pix E2E id when paid by hand in the Woovi panel.</summary>
 public sealed record ApproveWithdrawalRequest(string? EndToEndId);

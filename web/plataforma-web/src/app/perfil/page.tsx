@@ -13,10 +13,11 @@ import {
 } from "@/lib/platform-api";
 import type {
   FriendRequestPolicy,
+  Inventory,
   PlatformAchievementItem,
   ProfileVisibilityScope,
 } from "@/lib/platform-types";
-import { formatPriceCents, marketPreviewItems } from "@/lib/store-catalog";
+import { formatPriceCents } from "@/lib/store-catalog";
 
 type ProfileTab = "overview" | "achievements" | "data" | "wishlist" | "wallet";
 
@@ -52,6 +53,24 @@ export default function ProfilePage() {
   }, [user]);
 
   const effectiveAchievements = user ? achievements : [];
+
+  // Real inventory (same source as /carteira); only loaded when the wallet tab is opened.
+  const [inventory, setInventory] = useState<Inventory | null>(null);
+  useEffect(() => {
+    if (!user || tab !== "wallet") return;
+    let active = true;
+    void apiFetch<Inventory>("/api/platform/inventory")
+      .then((res) => {
+        if (active) setInventory(res);
+      })
+      .catch(() => {
+        if (active) setInventory({ totalValueCents: 0, itemCount: 0, items: [] });
+      });
+    return () => {
+      active = false;
+    };
+  }, [user, tab]);
+  const sellableItems = (inventory?.items ?? []).filter((item) => item.status === "Owned" && item.isTradable);
 
   if (loadingAuth) {
     return <div className="py-12 text-sm text-slate-400">Carregando perfil…</div>;
@@ -159,7 +178,7 @@ export default function ProfilePage() {
             { id: "achievements", label: "Conquistas" },
             { id: "data", label: "Dados do Usuário & Segurança" },
             { id: "wishlist", label: `Lista de Desejos (${wishlist.length})` },
-            { id: "wallet", label: "Carteira & Mercado (Fase 2)" },
+            { id: "wallet", label: "Carteira & Mercado" },
           ] as const
         ).map((item) => (
           <button
@@ -361,13 +380,13 @@ export default function ProfilePage() {
         </div>
       )}
 
-      {/* ABA 4: CARTEIRA & MERCADO (FASE 2 · SEM INVESTIR) */}
+      {/* ABA 4: CARTEIRA & MERCADO */}
       {tab === "wallet" && (
-        <div className="space-y-4 rounded-2xl border border-amber-700/50 bg-[#111827] p-6">
+        <div className="space-y-4 rounded-2xl border border-slate-800 bg-[#111827] p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <span className="rounded-full bg-amber-950 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-300 border border-amber-700">
-                FASE 2 · ECONOMIA &amp; PAGAMENTOS
+              <span className="rounded-full border border-emerald-700 bg-emerald-950 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-300">
+                ECONOMIA &amp; PAGAMENTOS · PIX
               </span>
               <h2 className="font-display mt-1 text-xl font-extrabold text-white">
                 Carteira &amp; Itens em Valorização
@@ -380,16 +399,27 @@ export default function ProfilePage() {
               Abrir Tela Completa da Carteira →
             </Link>
           </div>
+          {inventory === null ? (
+            <p className="text-xs text-slate-400">Carregando inventário…</p>
+          ) : sellableItems.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-slate-700 p-4 text-xs text-slate-400">
+              Você ainda não tem itens para vender. Compre itens na loja ou no mercado da{" "}
+              <Link href="/carteira" className="font-bold text-sky-400">
+                Carteira
+              </Link>
+              .
+            </p>
+          ) : (
           <div className="grid gap-3 md:grid-cols-2">
-            {marketPreviewItems.slice(0, 2).map((item) => (
+            {sellableItems.slice(0, 4).map((item) => (
               <div
-                key={item.id}
+                key={item.inventoryItemId}
                 className="flex items-center justify-between rounded-xl border border-slate-800 bg-[#162033] p-4 text-xs"
               >
                 <div>
-                  <b className="text-sm text-white">{item.name}</b>
+                  <b className="text-sm text-white">{item.itemName}</b>
                   <p className="text-slate-400">
-                    {item.gameTitle} · Você possui: {item.ownedCount}
+                    {item.gameTitle} · Valor atual: {formatPriceCents(item.currentValueCents)}
                   </p>
                 </div>
                 <button
@@ -398,10 +428,10 @@ export default function ProfilePage() {
                     openModal({
                       kind: "sell-item",
                       item: {
-                        id: item.id,
-                        name: item.name,
+                        id: item.inventoryItemId,
+                        name: item.itemName,
                         gameTitle: item.gameTitle,
-                        priceCents: item.priceCents,
+                        priceCents: item.currentValueCents,
                       },
                     })
                   }
@@ -412,6 +442,7 @@ export default function ProfilePage() {
               </div>
             ))}
           </div>
+          )}
         </div>
       )}
     </div>

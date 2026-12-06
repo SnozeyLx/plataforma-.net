@@ -25,6 +25,12 @@ public sealed class WalletOptions
     /// </summary>
     public bool WithdrawalsRequireApproval { get; set; } = true;
 
+    /// <summary>
+    /// Gets or sets whether a withdrawal needs the account's two-factor authentication on and a current
+    /// authenticator code. A stolen password alone then cannot move money out of the wallet.
+    /// </summary>
+    public bool WithdrawalsRequireTwoFactor { get; set; } = true;
+
     /// <summary>Payout mode in which an administrator pays the Pix in the Woovi panel and marks it as paid.</summary>
     public const string ManualPayoutMode = "Manual";
 

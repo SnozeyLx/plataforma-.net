@@ -277,11 +277,31 @@ const pixKeyTypes: { id: PixKeyType; label: string; placeholder: string }[] = [
 ];
 
 export function WithdrawModal() {
-  const { closeModal, pushToast } = usePlatform();
+  const { closeModal, openModal, pushToast } = usePlatform();
   const { summary, error: summaryError } = useWalletSummary();
   const [keyType, setKeyType] = useState<PixKeyType>("CPF");
   const [pixKey, setPixKey] = useState("");
   const [amountText, setAmountText] = useState("");
+  const [twoFactorCode, setTwoFactorCode] = useState("");
+  // null = still checking; only asked when the API requires 2FA for withdrawals.
+  const [twoFactorEnabled, setTwoFactorEnabled] = useState<boolean | null>(null);
+  const requiresTwoFactor = summary?.limits.withdrawalsRequireTwoFactor ?? false;
+
+  useEffect(() => {
+    if (!requiresTwoFactor) return;
+    let active = true;
+    void apiFetch<{ enabled: boolean }>("/api/platform/auth/2fa")
+      .then((status) => {
+        if (active) setTwoFactorEnabled(status.enabled);
+      })
+      .catch(() => {
+        // Unknown: let the API decide (it answers with a clear message).
+        if (active) setTwoFactorEnabled(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [requiresTwoFactor]);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -302,7 +322,12 @@ export function WithdrawModal() {
     try {
       const withdrawal = await apiFetch<WalletWithdrawal>("/api/platform/wallet/withdrawals", {
         method: "POST",
-        body: JSON.stringify({ amountCents: cents, pixKey, pixKeyType: keyType }),
+        body: JSON.stringify({
+          amountCents: cents,
+          pixKey,
+          pixKeyType: keyType,
+          twoFactorCode: requiresTwoFactor ? twoFactorCode.replace(/\s/g, "") : undefined,
+        }),
       });
       notifyWalletChanged();
       pushToast({
@@ -316,12 +341,15 @@ export function WithdrawModal() {
       closeModal();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Não foi possível solicitar o saque.");
+      setTwoFactorCode("");
     } finally {
       setSubmitting(false);
     }
   }
 
   const unavailable = summary !== null && !summary.limits.withdrawalsEnabled;
+  const needsTwoFactorSetup = requiresTwoFactor && twoFactorEnabled === false;
+  const checkingTwoFactor = requiresTwoFactor && twoFactorEnabled === null;
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
       <ModalHeader badge="SAQUE VIA PIX" title="Sacar saldo" onClose={closeModal} />
@@ -335,6 +363,20 @@ export function WithdrawModal() {
         <p className="rounded-xl border border-amber-700/50 bg-amber-950/30 p-3 text-xs text-amber-200">
           Saques via Pix estão indisponíveis no momento.
         </p>
+      ) : needsTwoFactorSetup ? (
+        <div className="space-y-3 rounded-xl border border-sky-800/60 bg-sky-950/30 p-4 text-xs text-sky-100">
+          <p>
+            <b>Para sacar, ative a autenticação em 2 etapas (2FA).</b> Assim, mesmo com a sua senha, ninguém tira
+            dinheiro da sua carteira sem o código do seu celular.
+          </p>
+          <button
+            type="button"
+            onClick={() => openModal({ kind: "two-factor" })}
+            className="rounded-lg bg-sky-500 px-4 py-2 font-extrabold text-slate-950 hover:bg-sky-400"
+          >
+            Ativar 2FA agora
+          </button>
+        </div>
       ) : (
         <>
           <div className="grid grid-cols-5 gap-1.5 text-[11px] font-bold">
@@ -365,6 +407,21 @@ export function WithdrawModal() {
             <span>Valor (R$)</span>
             <input inputMode="decimal" value={amountText} onChange={(event) => setAmountText(event.target.value)} className={inputClass} />
           </label>
+          {requiresTwoFactor && (
+            <label className="block space-y-1.5 text-xs text-slate-300">
+              <span>Código do aplicativo autenticador (2FA)</span>
+              <input
+                required
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={7}
+                placeholder="000000"
+                value={twoFactorCode}
+                onChange={(event) => setTwoFactorCode(event.target.value)}
+                className={`${inputClass} text-center font-mono tracking-[0.3em]`}
+              />
+            </label>
+          )}
           {summary && (
             <p className="text-[11px] text-slate-400">
               De {formatBrl(summary.limits.minWithdrawalCents)} a {formatBrl(summary.limits.maxWithdrawalCents)} por saque, até{" "}
@@ -380,7 +437,11 @@ export function WithdrawModal() {
         <button type="button" onClick={closeModal} className={secondaryButton}>
           Voltar
         </button>
-        <button type="submit" disabled={submitting || !summary || unavailable} className={primaryButton}>
+        <button
+          type="submit"
+          disabled={submitting || !summary || unavailable || needsTwoFactorSetup || checkingTwoFactor}
+          className={primaryButton}
+        >
           {submitting ? "Enviando…" : "Solicitar saque"}
         </button>
       </div>

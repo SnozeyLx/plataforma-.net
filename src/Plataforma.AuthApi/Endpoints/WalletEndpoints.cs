@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Options;
 using Plataforma.AuthApi.Configuration;
 using Plataforma.AuthApi.Contracts;
@@ -6,6 +7,7 @@ using Plataforma.AuthApi.Services.Payments;
 using Plataforma.AuthApi.Services.Wallets;
 using Plataforma.Database;
 using Plataforma.Database.Entities;
+using Plataforma.Database.Identity;
 using static Plataforma.AuthApi.Endpoints.WalletEndpointHelpers;
 
 namespace Plataforma.AuthApi.Endpoints;
@@ -47,7 +49,9 @@ public static class WalletEndpoints
         wallet.MapPost("/withdrawals", RequestWithdrawalAsync)
             .WithName("CreateWalletWithdrawal")
             .WithSummary("Reserve balance and request a withdrawal to a Pix key")
-            .Produces<WalletWithdrawalResponse>(StatusCodes.Status201Created);
+            .WithDescription("With `Wallet:WithdrawalsRequireTwoFactor` on (default), the account needs 2FA enabled (403 with `twoFactorSetupRequired`) and the body needs a current `twoFactorCode` (400 with `twoFactorCodeInvalid`). Wrong codes count toward the account lockout.")
+            .Produces<WalletWithdrawalResponse>(StatusCodes.Status201Created)
+            .ProducesProblem(StatusCodes.Status403Forbidden);
         wallet.MapGet("/withdrawals", ListWithdrawalsAsync)
             .WithName("ListWalletWithdrawals")
             .WithSummary("List the player's withdrawals")
@@ -125,11 +129,56 @@ public static class WalletEndpoints
         CreateWithdrawalRequest? request,
         ClaimsPrincipal principal,
         IWalletService wallets,
-        CancellationToken cancellationToken) =>
-        TryGetUserId(principal) is { } userId
-            ? ToHttpResult(await wallets.RequestWithdrawalAsync(
-                userId, request?.AmountCents ?? 0, request?.PixKey, request?.PixKeyType, cancellationToken))
-            : TypedResults.Unauthorized();
+        UserManager<ApplicationUser> userManager,
+        IOptions<WalletOptions> walletOptions,
+        CancellationToken cancellationToken)
+    {
+        if (TryGetUserId(principal) is not { } userId)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        if (walletOptions.Value.WithdrawalsRequireTwoFactor)
+        {
+            var user = await userManager.FindByIdAsync(userId.ToString("D"));
+            if (user is null || user.DeactivatedAtUtc is not null)
+            {
+                return TypedResults.Unauthorized();
+            }
+
+            // Money only leaves the wallet with the second factor: a stolen password is not enough.
+            if (!await userManager.GetTwoFactorEnabledAsync(user))
+            {
+                return Results.Problem(
+                    title: "Ative a autenticação em 2 etapas (2FA) no seu perfil para sacar.",
+                    statusCode: StatusCodes.Status403Forbidden,
+                    extensions: new Dictionary<string, object?> { ["twoFactorSetupRequired"] = true });
+            }
+
+            if (await userManager.IsLockedOutAsync(user))
+            {
+                return Results.Problem(
+                    title: "Muitas tentativas. Tente novamente em alguns minutos.",
+                    statusCode: StatusCodes.Status429TooManyRequests);
+            }
+
+            if (string.IsNullOrWhiteSpace(request?.TwoFactorCode)
+                || !await TwoFactorEndpoints.VerifyAuthenticatorCodeAsync(userManager, user, request.TwoFactorCode))
+            {
+                // Same lockout as wrong passwords and login codes (5 attempts, 15 minutes).
+                await userManager.AccessFailedAsync(user);
+                return Results.Problem(
+                    title: "Código da autenticação em 2 etapas inválido.",
+                    statusCode: StatusCodes.Status400BadRequest,
+                    extensions: new Dictionary<string, object?> { ["twoFactorCodeInvalid"] = true });
+            }
+
+            await userManager.ResetAccessFailedCountAsync(user);
+        }
+
+        return ToHttpResult(await wallets.RequestWithdrawalAsync(
+            userId, request?.AmountCents ?? 0, request?.PixKey, request?.PixKeyType, cancellationToken));
+    }
 
     private static async Task<IResult> ListWithdrawalsAsync(ClaimsPrincipal principal, IWalletService wallets, CancellationToken cancellationToken) =>
         TryGetUserId(principal) is { } userId

@@ -295,11 +295,15 @@ export default function WalletMarketPage() {
         { method: "POST" },
       );
       pushToast({
-        title: item.kind === "Chip" ? "Fichas compradas" : "Item comprado",
+        title: item.kind === "Chip" ? "Fichas compradas" : item.kind === "Character" ? "Personagem desbloqueado" : item.kind === "Victory" ? "Vitória desbloqueada" : "Item comprado",
         body:
           item.kind === "Chip"
             ? `${result.quantity ?? quantity} × ${item.name} no seu inventário. Saldo: ${formatBrl(result.balanceCents)}.`
-            : `${item.name} está no seu inventário. Saldo: ${formatBrl(result.balanceCents)}.`,
+            : item.kind === "Character"
+              ? `${item.name} já está liberado no Poker Party: escolha no seu perfil (a roupa vem junto). Saldo: ${formatBrl(result.balanceCents)}.`
+              : item.kind === "Victory"
+                ? `${item.name} já está liberada no Poker Party: escolha na aba Vitória do perfil. Saldo: ${formatBrl(result.balanceCents)}.`
+                : `${item.name} está no seu inventário. Saldo: ${formatBrl(result.balanceCents)}.`,
         tone: "success",
       });
     });
@@ -443,6 +447,9 @@ export default function WalletMarketPage() {
               {items.map((item) => {
                 const key = `store:${item.slug}`;
                 const isChip = item.kind === "Chip";
+                const isCharacter = item.kind === "Character";
+                const isVictory = item.kind === "Victory";
+                const alreadyOwned = (isCharacter || isVictory) && item.ownedCount > 0;
                 const storeQuantity = isChip ? clampQuantity(quantities[key], MAX_CHIP_QUANTITY) : 1;
                 return (
                   <div key={item.slug} className="flex gap-4 rounded-2xl border border-slate-800 bg-[#111827] p-5">
@@ -453,6 +460,16 @@ export default function WalletMarketPage() {
                         <span className="rounded-full bg-[#162033] px-2.5 py-0.5 text-[10px] font-bold text-sky-300">
                           {item.rarity}
                         </span>
+                        {isCharacter && (
+                          <span className="rounded-full bg-violet-500/15 px-2.5 py-0.5 text-[10px] font-bold text-violet-300">
+                            Personagem · vem com a roupa
+                          </span>
+                        )}
+                        {isVictory && (
+                          <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold text-amber-300">
+                            Animação de vitória
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-slate-400">
                         {item.gameTitle}
@@ -481,7 +498,12 @@ export default function WalletMarketPage() {
                     </div>
                     <div className="flex shrink-0 flex-col gap-2 text-xs font-bold">
                       {item.isSoldInStore && isChip && quantityInput(key, MAX_CHIP_QUANTITY)}
-                      {item.isSoldInStore && (
+                      {alreadyOwned && (
+                        <span className="rounded-xl border border-emerald-700/60 bg-emerald-500/10 px-4 py-2 text-center text-emerald-300">
+                          Você já tem
+                        </span>
+                      )}
+                      {item.isSoldInStore && !alreadyOwned && (
                         <button
                           type="button"
                           disabled={busyKey !== null}

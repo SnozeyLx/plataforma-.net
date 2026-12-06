@@ -172,6 +172,14 @@ public sealed class ItemMarketService(
                 item.Kind == GameItemKind.Chip ? $"Compre entre 1 e {MaxQuantityPerOperation} fichas por vez." : "Este item é vendido uma unidade por vez.");
         }
 
+        if (item.Kind is GameItemKind.Character or GameItemKind.Victory
+            && await database.UserInventoryItems.AsNoTracking().AnyAsync(copy => copy.UserId == userId && copy.ItemId == item.Id, cancellationToken))
+        {
+            return ServiceResult<WalletPurchaseResponse>.Fail(
+                ServiceResultStatus.Conflict,
+                item.Kind == GameItemKind.Character ? "Você já tem este personagem." : "Você já tem esta animação de vitória.");
+        }
+
         if (item.MaxSupply is { } supply && item.StoreSoldCount + quantity > supply)
         {
             return ServiceResult<WalletPurchaseResponse>.Fail(

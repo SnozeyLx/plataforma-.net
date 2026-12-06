@@ -21,7 +21,13 @@ public enum GameItemKind
     Cosmetic = 0,
 
     /// <summary>A table chip: worth <see cref="GameItem.FaceValue"/> units at chip tables.</summary>
-    Chip = 1
+    Chip = 1,
+
+    /// <summary>A playable character (comes with its own outfit); a player only needs one copy.</summary>
+    Character = 2,
+
+    /// <summary>A victory animation (emote) for a game; a player only needs one copy.</summary>
+    Victory = 3
 }
 
 /// <summary>

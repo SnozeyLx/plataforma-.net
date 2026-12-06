@@ -27,7 +27,10 @@ public enum GameItemKind
     Character = 2,
 
     /// <summary>A victory animation (emote) for a game; a player only needs one copy.</summary>
-    Victory = 3
+    Victory = 3,
+
+    /// <summary>An outfit sold on its own (not bundled with a character); a player only needs one copy.</summary>
+    Outfit = 4
 }
 
 /// <summary>

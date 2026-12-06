@@ -14,6 +14,7 @@ public sealed class FriendChatService(
     IPlayerPresenceTracker presenceTracker) : IFriendChatService
 {
     private const int MaximumMessageLength = 2000;
+    public static readonly TimeSpan RepeatWindow = TimeSpan.FromSeconds(3);
 
     public async Task<bool> CanChatAsync(
         Guid userId,
@@ -98,12 +99,29 @@ public sealed class FriendChatService(
             return new SendChatMessageResult(SendChatMessageStatus.NotFriends, null);
         }
 
+        // A message resent by a flaky connection or a double Enter arrives with the same text within seconds:
+        // hand back the one already stored instead of showing it twice.
+        var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
+        var repeatSince = nowUtc - RepeatWindow;
+        var repeated = await dbContext.FriendMessages
+            .AsNoTracking()
+            .Where(entry =>
+                entry.SenderUserId == userId &&
+                entry.RecipientUserId == friendUserId &&
+                entry.CreatedAtUtc > repeatSince)
+            .OrderByDescending(entry => entry.CreatedAtUtc)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (repeated is not null && repeated.Content == messageContent)
+        {
+            return new SendChatMessageResult(SendChatMessageStatus.Sent, ToResponse(repeated), IsRepeat: true);
+        }
+
         var message = new FriendMessage
         {
             SenderUserId = userId,
             RecipientUserId = friendUserId,
             Content = messageContent,
-            CreatedAtUtc = timeProvider.GetUtcNow().UtcDateTime
+            CreatedAtUtc = nowUtc
         };
         dbContext.FriendMessages.Add(message);
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -136,32 +154,53 @@ public sealed class FriendChatService(
             .Select(user => new { user.Id, user.PlayerName, user.ProfileIconId })
             .ToDictionaryAsync(user => user.Id, cancellationToken);
 
-        var recentMessages = await dbContext.FriendMessages
+        // Aggregate in the database: the history can hold years of messages, the list needs one per friend.
+        var lastSentAt = await dbContext.FriendMessages
             .AsNoTracking()
-            .Where(message =>
-                (message.SenderUserId == userId && friendIds.Contains(message.RecipientUserId)) ||
-                (message.RecipientUserId == userId && friendIds.Contains(message.SenderUserId)))
-            .OrderByDescending(message => message.CreatedAtUtc)
+            .Where(message => message.SenderUserId == userId && friendIds.Contains(message.RecipientUserId))
+            .GroupBy(message => message.RecipientUserId)
+            .Select(group => new { FriendId = group.Key, LastAt = group.Max(message => message.CreatedAtUtc) })
             .ToListAsync(cancellationToken);
+        var lastReceivedAt = await dbContext.FriendMessages
+            .AsNoTracking()
+            .Where(message => message.RecipientUserId == userId && friendIds.Contains(message.SenderUserId))
+            .GroupBy(message => message.SenderUserId)
+            .Select(group => new { FriendId = group.Key, LastAt = group.Max(message => message.CreatedAtUtc) })
+            .ToListAsync(cancellationToken);
+        var lastAtByFriend = lastSentAt.Concat(lastReceivedAt)
+            .GroupBy(entry => entry.FriendId)
+            .ToDictionary(group => group.Key, group => group.Max(entry => entry.LastAt));
 
         var lastByFriend = new Dictionary<Guid, FriendMessage>();
-        var unreadByFriend = new Dictionary<Guid, int>();
-
-        foreach (var message in recentMessages)
+        if (lastAtByFriend.Count > 0)
         {
-            var friendId = message.SenderUserId == userId
-                ? message.RecipientUserId
-                : message.SenderUserId;
-            if (!lastByFriend.ContainsKey(friendId))
+            var lastTimes = lastAtByFriend.Values.Distinct().ToArray();
+            var candidates = await dbContext.FriendMessages
+                .AsNoTracking()
+                .Where(message =>
+                    ((message.SenderUserId == userId && friendIds.Contains(message.RecipientUserId)) ||
+                     (message.RecipientUserId == userId && friendIds.Contains(message.SenderUserId))) &&
+                    lastTimes.Contains(message.CreatedAtUtc))
+                .ToListAsync(cancellationToken);
+            foreach (var message in candidates.OrderByDescending(message => message.CreatedAtUtc).ThenByDescending(message => message.Id))
             {
-                lastByFriend[friendId] = message;
-            }
-
-            if (message.RecipientUserId == userId && message.ReadAtUtc is null)
-            {
-                unreadByFriend[friendId] = unreadByFriend.GetValueOrDefault(friendId) + 1;
+                var friendId = message.SenderUserId == userId ? message.RecipientUserId : message.SenderUserId;
+                if (lastAtByFriend.TryGetValue(friendId, out var lastAt) && message.CreatedAtUtc == lastAt)
+                {
+                    lastByFriend.TryAdd(friendId, message);
+                }
             }
         }
+
+        var unreadByFriend = await dbContext.FriendMessages
+            .AsNoTracking()
+            .Where(message =>
+                message.RecipientUserId == userId &&
+                message.ReadAtUtc == null &&
+                friendIds.Contains(message.SenderUserId))
+            .GroupBy(message => message.SenderUserId)
+            .Select(group => new { FriendId = group.Key, Count = group.Count() })
+            .ToDictionaryAsync(entry => entry.FriendId, entry => entry.Count, cancellationToken);
 
         var onlineUsers = presenceTracker.GetOnlineUsers(friendIds);
 

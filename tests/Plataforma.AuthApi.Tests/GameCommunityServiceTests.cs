@@ -159,6 +159,60 @@ public sealed class GameCommunityServiceTests
     }
 
     [TestMethod]
+    public async Task Comment_SentTwiceInARow_IsStoredOnce()
+    {
+        var first = await WithServiceAsync(s => s.CreateCommentAsync(ana, "poker-party", new CreateGameCommentRequest("Alguém pra jogar hoje?"), default));
+        var repeat = await WithServiceAsync(s => s.CreateCommentAsync(ana, "poker-party", new CreateGameCommentRequest("Alguém pra jogar hoje?"), default));
+
+        Assert.AreEqual(ServiceResultStatus.Created, repeat.Status);
+        Assert.AreEqual(first.Value!.CommentId, repeat.Value!.CommentId);
+        var page = await WithServiceAsync(s => s.GetCommentsAsync(null, false, "poker-party", null, 20, default));
+        Assert.AreEqual(1, page.Value!.TotalComments);
+    }
+
+    [TestMethod]
+    public async Task Comment_ParallelDoubleClick_IsStoredOnce()
+    {
+        TestDatabase.RequireMySqlForConcurrency();
+
+        var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+            WithServiceAsync(s => s.CreateCommentAsync(ana, "poker-party", new CreateGameCommentRequest("Bora às 20h"), default)))));
+
+        Assert.IsTrue(results.All(result => result.Status == ServiceResultStatus.Created));
+        Assert.AreEqual(1, results.Select(result => result.Value!.CommentId).Distinct().Count());
+        var page = await WithServiceAsync(s => s.GetCommentsAsync(null, false, "poker-party", null, 20, default));
+        Assert.AreEqual(1, page.Value!.TotalComments);
+    }
+
+    [TestMethod]
+    public async Task Comment_ParallelDifferentTexts_RespectTheCooldown()
+    {
+        TestDatabase.RequireMySqlForConcurrency();
+
+        var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(i => Task.Run(() =>
+            WithServiceAsync(s => s.CreateCommentAsync(ana, "poker-party", new CreateGameCommentRequest($"Mensagem {i}"), default)))));
+
+        Assert.AreEqual(1, results.Count(result => result.Status == ServiceResultStatus.Created));
+        var page = await WithServiceAsync(s => s.GetCommentsAsync(null, false, "poker-party", null, 20, default));
+        Assert.AreEqual(1, page.Value!.TotalComments);
+    }
+
+    [TestMethod]
+    public async Task ReviewVote_ParallelClicks_AllSucceed()
+    {
+        TestDatabase.RequireMySqlForConcurrency();
+        await GrantAsync(ana, gameId);
+        var review = await WithServiceAsync(s => s.UpsertReviewAsync(
+            ana, "poker-party", new UpsertGameReviewRequest(true, "Muito divertido com os amigos!"), default));
+
+        var votes = await Task.WhenAll(Enumerable.Range(0, 6).Select(i => Task.Run(() =>
+            WithServiceAsync(s => s.VoteReviewAsync(
+                bia, "poker-party", review.Value!.ReviewId, new VoteGameReviewRequest(i % 2 == 0 ? true : null, false), default)))));
+
+        Assert.IsTrue(votes.All(vote => vote.Status == ServiceResultStatus.Ok));
+    }
+
+    [TestMethod]
     public async Task Comment_EmptyBody_IsRejected()
     {
         var result = await WithServiceAsync(s => s.CreateCommentAsync(ana, "poker-party", new CreateGameCommentRequest("   \n  "), default));

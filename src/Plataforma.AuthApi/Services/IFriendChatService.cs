@@ -42,6 +42,8 @@ public enum SendChatMessageStatus
     InvalidContent
 }
 
+/// <param name="IsRepeat">The same text was just sent to the same friend; <paramref name="Message"/> is that earlier message.</param>
 public sealed record SendChatMessageResult(
     SendChatMessageStatus Status,
-    ChatMessageResponse? Message);
+    ChatMessageResponse? Message,
+    bool IsRepeat = false);

@@ -45,6 +45,11 @@ public sealed class JwtOptionsValidator : IValidateOptions<JwtOptions>
             failures.Add("Jwt:AccessTokenMinutes must be between 1 and 60.");
         }
 
+        if (options.RefreshReuseGraceSeconds is < 0 or > 120)
+        {
+            failures.Add("Jwt:RefreshReuseGraceSeconds must be between 0 and 120.");
+        }
+
         if (options.RefreshTokenDays is < 1 or > 90)
         {
             failures.Add("Jwt:RefreshTokenDays must be between 1 and 90.");

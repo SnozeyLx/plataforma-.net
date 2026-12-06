@@ -27,6 +27,56 @@ public sealed class ItemMarketServiceTests
     public void Cleanup() => fixture.Dispose();
 
     [TestMethod]
+    public async Task WalletSummary_SumsInventoryValueAndCopies()
+    {
+        await fixture.Database.FundAsync(seller, 10_000, fixture.NowUtc);
+        var empty = await fixture.WithWalletAsync(wallet => wallet.GetSummaryAsync(seller, default));
+        await fixture.WithMarketAsync(market => market.BuyFromStoreAsync(seller, "turbo", 1, default));
+        await fixture.WithMarketAsync(market => market.BuyFromStoreAsync(seller, "turbo", 1, default));
+
+        var summary = await fixture.WithWalletAsync(wallet => wallet.GetSummaryAsync(seller, default));
+
+        Assert.AreEqual(0, empty.InventoryValueCents);
+        Assert.AreEqual(0, empty.InventoryItemCount);
+        Assert.AreEqual(0, empty.PendingWithdrawalCents);
+        Assert.AreEqual(4000, summary.InventoryValueCents);
+        Assert.AreEqual(2, summary.InventoryItemCount);
+        Assert.AreEqual(6000, summary.BalanceCents);
+    }
+
+    [TestMethod]
+    public async Task StorePurchase_RepeatedWithTheSameKey_ChargesOnce()
+    {
+        await fixture.Database.FundAsync(seller, 10_000, fixture.NowUtc);
+
+        var first = await fixture.WithMarketAsync(market => market.BuyFromStoreAsync(seller, "turbo", 1, "compra-1", default));
+        var repeat = await fixture.WithMarketAsync(market => market.BuyFromStoreAsync(seller, "turbo", 1, "compra-1", default));
+        var another = await fixture.WithMarketAsync(market => market.BuyFromStoreAsync(seller, "turbo", 1, "compra-2", default));
+
+        Assert.AreEqual(ServiceResultStatus.Created, first.Status);
+        Assert.AreEqual(ServiceResultStatus.Ok, repeat.Status);
+        Assert.AreEqual(first.Value!.Item.InventoryItemId, repeat.Value!.Item.InventoryItemId);
+        Assert.AreEqual(ServiceResultStatus.Created, another.Status);
+        Assert.AreEqual(6000, await fixture.Database.BalanceAsync(seller));
+    }
+
+    [TestMethod]
+    public async Task StorePurchase_ParallelWithTheSameKey_ChargesOnce()
+    {
+        TestDatabase.RequireMySqlForConcurrency();
+        await fixture.Database.FundAsync(seller, 10_000, fixture.NowUtc);
+
+        var results = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ =>
+            Task.Run(() => fixture.WithMarketAsync(market => market.BuyFromStoreAsync(seller, "turbo", 1, "mesma-compra", default)))));
+
+        Assert.IsTrue(results.All(result => result.Value is not null), string.Join(", ", results.Select(result => result.Status)));
+        Assert.AreEqual(1, results.Select(result => result.Value!.Item.InventoryItemId).Distinct().Count());
+        Assert.AreEqual(8000, await fixture.Database.BalanceAsync(seller));
+        var inventory = await fixture.WithMarketAsync(market => market.GetInventoryAsync(seller, default));
+        Assert.AreEqual(1, inventory.ItemCount);
+    }
+
+    [TestMethod]
     public async Task StorePurchase_DebitsReferenceValueAndAddsToInventory()
     {
         await fixture.Database.FundAsync(seller, 5000, fixture.NowUtc);

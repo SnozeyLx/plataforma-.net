@@ -1,7 +1,12 @@
 namespace Games.MassiveServer.Services;
 
 /// <summary>Represents a pending persistent coin delta produced by a non-bot card table.</summary>
-public sealed record PokerWalletSettlement(Guid UserId, long Delta);
+/// <summary>A coin change to persist for a player. <see cref="SettlementId"/> makes retries safe (applied once).</summary>
+public sealed record PokerWalletSettlement(Guid UserId, long Delta)
+{
+    /// <summary>Gets the id sent with every attempt of this change.</summary>
+    public Guid SettlementId { get; init; } = Guid.NewGuid();
+}
 
 /// <summary>Common contract implemented by all authoritative table card game engines.</summary>
 public interface ITableGameEngine

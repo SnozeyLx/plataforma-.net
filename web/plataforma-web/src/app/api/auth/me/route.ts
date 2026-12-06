@@ -3,13 +3,13 @@ import { NextResponse } from "next/server";
 import {
   accessTokenCookie,
   clearAuthCookies,
-  isAuthTokensResponse,
   readJson,
   refreshTokenCookie,
   requestAuthApi,
   setAuthCookies,
   upstreamUnavailable,
 } from "@/lib/auth-api";
+import { refreshSessionTokens } from "@/lib/session-refresh";
 
 export const dynamic = "force-dynamic";
 
@@ -53,18 +53,12 @@ export async function GET(): Promise<NextResponse> {
     return response;
   }
 
-  const refreshResponse = await requestAuthApi("/refresh", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refreshToken }),
-  });
-
-  if (!refreshResponse) {
+  const refreshed = await refreshSessionTokens(refreshToken);
+  if (refreshed.kind === "unavailable") {
     return upstreamUnavailable();
   }
 
-  const refreshedTokens = await readJson(refreshResponse);
-  if (!refreshResponse.ok || !isAuthTokensResponse(refreshedTokens)) {
+  if (refreshed.kind !== "ok") {
     const response = NextResponse.json(null, {
       headers: { "Cache-Control": "no-store" },
     });
@@ -72,6 +66,7 @@ export async function GET(): Promise<NextResponse> {
     return response;
   }
 
+  const refreshedTokens = refreshed.tokens;
   upstream = await requestCurrentUser(refreshedTokens.accessToken);
   if (!upstream) {
     return upstreamUnavailable();

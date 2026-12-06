@@ -25,6 +25,18 @@ internal sealed class TestDatabase : IDisposable
     private readonly SqliteConnection? connection;
     private readonly string? mySqlConnectionString;
 
+    /// <summary>Whether tests run on real MySQL (needed for truly parallel transactions and row locks).</summary>
+    public static bool IsMySql => !string.IsNullOrWhiteSpace(MySqlServer);
+
+    /// <summary>Skips a concurrency test on SQLite, whose single in-memory connection cannot run transactions in parallel.</summary>
+    public static void RequireMySqlForConcurrency()
+    {
+        if (!IsMySql)
+        {
+            Assert.Inconclusive("Teste de concorrência: rode com PLATFORM_TEST_MYSQL para usar MySQL real.");
+        }
+    }
+
     public TestDatabase()
     {
         if (string.IsNullOrWhiteSpace(MySqlServer))

@@ -67,6 +67,12 @@ public interface IWalletService
     Task<int> DispatchPendingWithdrawalsAsync(CancellationToken cancellationToken);
 
     /// <summary>
+    /// Moves to review the withdrawals left in Processing without a confirmed payment request (the process stopped
+    /// between the status change and the Woovi call). Never reverses them: the request may still have reached Woovi.
+    /// </summary>
+    Task<int> FlagStalledPayoutsAsync(CancellationToken cancellationToken);
+
+    /// <summary>
     /// Asks Woovi for the state of recent open top-ups and applies paid or expired charges exactly like their
     /// webhooks would (same deduplication), so a paid Pix is credited even when the webhook never arrives.
     /// Returns how many deposits changed state.
@@ -117,25 +123,27 @@ public sealed class WalletService(
     public async Task<WalletSummaryResponse> GetSummaryAsync(Guid userId, CancellationToken cancellationToken)
     {
         var balance = await ledger.ReadBalanceAsync(userId, cancellationToken);
-        var values = await (
-            from copy in database.UserInventoryItems.AsNoTracking()
-            join item in database.GameItems.AsNoTracking() on copy.ItemId equals item.Id
-            where copy.UserId == userId
-            select item.MarketPriceCents ?? item.ReferencePriceCents).ToListAsync(cancellationToken);
-        var pendingWithdrawals = await database.WalletWithdrawals
+        // Aggregated in the database: an inventory can hold many copies.
+        var inventory = await (
+                from copy in database.UserInventoryItems.AsNoTracking()
+                join item in database.GameItems.AsNoTracking() on copy.ItemId equals item.Id
+                where copy.UserId == userId
+                group (long)(item.MarketPriceCents ?? item.ReferencePriceCents) by copy.UserId into owned
+                select new { Total = owned.Sum(), Count = owned.Count() })
+            .FirstOrDefaultAsync(cancellationToken);
+        var pendingWithdrawalCents = await database.WalletWithdrawals
             .AsNoTracking()
             .Where(withdrawal => withdrawal.UserId == userId
                 && (withdrawal.Status == WalletWithdrawalStatus.PendingApproval
                     || withdrawal.Status == WalletWithdrawalStatus.Processing
                     || withdrawal.Status == WalletWithdrawalStatus.RequiresReview))
-            .Select(withdrawal => withdrawal.AmountCents)
-            .ToListAsync(cancellationToken);
+            .SumAsync(withdrawal => (long)withdrawal.AmountCents, cancellationToken);
 
         return new WalletSummaryResponse(
             balance,
-            values.Sum(value => (long)value),
-            values.Count,
-            pendingWithdrawals.Sum(value => (long)value),
+            inventory?.Total ?? 0,
+            inventory?.Count ?? 0,
+            pendingWithdrawalCents,
             new WalletLimitsResponse(
                 woovi.IsConfigured,
                 rules.MinDepositCents,
@@ -314,20 +322,6 @@ public sealed class WalletService(
 
         var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
         var dayStartUtc = nowUtc.Date;
-        var withdrawnToday = await database.WalletWithdrawals
-            .AsNoTracking()
-            .Where(withdrawal => withdrawal.UserId == userId
-                && withdrawal.CreatedAtUtc >= dayStartUtc
-                && withdrawal.Status != WalletWithdrawalStatus.Failed
-                && withdrawal.Status != WalletWithdrawalStatus.Rejected)
-            .Select(withdrawal => withdrawal.AmountCents)
-            .ToListAsync(cancellationToken);
-        if (withdrawnToday.Sum(value => (long)value) + amountCents > rules.DailyWithdrawalLimitCents)
-        {
-            return ServiceResult<WalletWithdrawalResponse>.Fail(
-                ServiceResultStatus.ValidationFailed,
-                $"Limite diário de saque: {StorePricing.FormatBrl(rules.DailyWithdrawalLimitCents)}.");
-        }
 
         var withdrawal = new WalletWithdrawal
         {
@@ -344,6 +338,35 @@ public sealed class WalletService(
 
         await using (var transaction = await database.Database.BeginTransactionAsync(cancellationToken))
         {
+            // Lock this player's wallet row first: their withdrawal requests are then checked one at a time, so
+            // parallel requests cannot all pass the daily limit before any of them is recorded.
+            var locked = await database.Wallets
+                .Where(wallet => wallet.UserId == userId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(wallet => wallet.UpdatedAtUtc, nowUtc), cancellationToken);
+            if (locked == 0)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ServiceResult<WalletWithdrawalResponse>.Fail(
+                    ServiceResultStatus.InsufficientFunds,
+                    $"Saldo insuficiente. Disponível: {StorePricing.FormatBrl(0)}.");
+            }
+
+            var withdrawnToday = await database.WalletWithdrawals
+                .AsNoTracking()
+                .Where(entry => entry.UserId == userId
+                    && entry.CreatedAtUtc >= dayStartUtc
+                    && entry.Status != WalletWithdrawalStatus.Failed
+                    && entry.Status != WalletWithdrawalStatus.Rejected)
+                .Select(entry => entry.AmountCents)
+                .ToListAsync(cancellationToken);
+            if (withdrawnToday.Sum(value => (long)value) + amountCents > rules.DailyWithdrawalLimitCents)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ServiceResult<WalletWithdrawalResponse>.Fail(
+                    ServiceResultStatus.ValidationFailed,
+                    $"Limite diário de saque: {StorePricing.FormatBrl(rules.DailyWithdrawalLimitCents)}.");
+            }
+
             database.WalletWithdrawals.Add(withdrawal);
             await database.SaveChangesAsync(cancellationToken);
 
@@ -495,6 +518,32 @@ public sealed class WalletService(
         await database.SaveChangesAsync(cancellationToken);
         logger.LogInformation("Withdrawal {WithdrawalId} marked as paid manually by {AdminId}.", withdrawalId, adminUserId);
         return ServiceResult<WalletWithdrawalResponse>.Ok(await LoadWithdrawalResponseAsync(withdrawalId, cancellationToken));
+    }
+
+    /// <summary>How long a withdrawal may sit in Processing without a confirmed payment request.</summary>
+    public static readonly TimeSpan StalledPayoutAfter = TimeSpan.FromMinutes(10);
+
+    /// <inheritdoc />
+    public async Task<int> FlagStalledPayoutsAsync(CancellationToken cancellationToken)
+    {
+        var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
+        var stalledBefore = nowUtc - StalledPayoutAfter;
+        var flagged = await database.WalletWithdrawals
+            .Where(entry => entry.Status == WalletWithdrawalStatus.Processing
+                && entry.PayoutRequestedAtUtc == null
+                && entry.UpdatedAtUtc < stalledBefore)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(entry => entry.Status, WalletWithdrawalStatus.RequiresReview)
+                    .SetProperty(entry => entry.FailureReason, "O pedido de pagamento pode não ter chegado à Woovi. Conferir no painel antes de qualquer ação.")
+                    .SetProperty(entry => entry.UpdatedAtUtc, nowUtc),
+                cancellationToken);
+        if (flagged > 0)
+        {
+            logger.LogWarning("{Count} withdrawal(s) stalled in Processing without a payment request were moved to review.", flagged);
+        }
+
+        return flagged;
     }
 
     /// <inheritdoc />
@@ -1089,7 +1138,9 @@ public sealed class WalletService(
             return ServiceResult<WalletWithdrawalResponse>.Fail(ServiceResultStatus.Conflict, "Este saque não está aguardando aprovação.");
         }
 
-        var withdrawal = await database.WalletWithdrawals.AsNoTracking().SingleAsync(entry => entry.Id == withdrawalId, cancellationToken);
+        // From here on the withdrawal is in Processing: finish even if the caller goes away, or it would stay
+        // debited with no payment request behind it.
+        var withdrawal = await database.WalletWithdrawals.AsNoTracking().SingleAsync(entry => entry.Id == withdrawalId, CancellationToken.None);
         try
         {
             await wooviClient.CreatePaymentAsync(
@@ -1133,8 +1184,11 @@ public sealed class WalletService(
                 WithDiagnostic("Sem resposta da Woovi. O saque ficou em revisão; confira no painel antes de tentar de novo.", exception));
         }
 
+        await database.WalletWithdrawals
+            .Where(entry => entry.Id == withdrawalId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(entry => entry.PayoutRequestedAtUtc, timeProvider.GetUtcNow().UtcDateTime), CancellationToken.None);
         logger.LogInformation("Payout sent for withdrawal {WithdrawalId}.", withdrawalId);
-        return ServiceResult<WalletWithdrawalResponse>.Ok(await LoadWithdrawalResponseAsync(withdrawalId, cancellationToken));
+        return ServiceResult<WalletWithdrawalResponse>.Ok(await LoadWithdrawalResponseAsync(withdrawalId, CancellationToken.None));
     }
 
     private async Task<bool> ReverseWithdrawalAsync(

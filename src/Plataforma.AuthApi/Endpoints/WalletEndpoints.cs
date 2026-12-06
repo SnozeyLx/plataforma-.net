@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Options;
 using Plataforma.AuthApi.Configuration;
 using Plataforma.AuthApi.Contracts;
+using Plataforma.AuthApi.Services;
 using Plataforma.AuthApi.Services.Payments;
 using Plataforma.AuthApi.Services.Wallets;
 using Plataforma.Database;
@@ -130,6 +131,7 @@ public static class WalletEndpoints
         ClaimsPrincipal principal,
         IWalletService wallets,
         UserManager<ApplicationUser> userManager,
+        AuthenticatorCodeGuard codeGuard,
         IOptions<WalletOptions> walletOptions,
         CancellationToken cancellationToken)
     {
@@ -162,8 +164,17 @@ public static class WalletEndpoints
                     statusCode: StatusCodes.Status429TooManyRequests);
             }
 
-            if (string.IsNullOrWhiteSpace(request?.TwoFactorCode)
-                || !await TwoFactorEndpoints.VerifyAuthenticatorCodeAsync(userManager, user, request.TwoFactorCode))
+            var codeCheck = await codeGuard.VerifyAndConsumeAsync(user, request?.TwoFactorCode);
+            if (codeCheck == AuthenticatorCodeCheck.AlreadyUsed)
+            {
+                // The right code, sent again (double click, or a replay): one code confirms one withdrawal.
+                return Results.Problem(
+                    title: "Este código já foi usado. Aguarde o próximo código do aplicativo autenticador.",
+                    statusCode: StatusCodes.Status400BadRequest,
+                    extensions: new Dictionary<string, object?> { ["twoFactorCodeInvalid"] = true, ["twoFactorCodeAlreadyUsed"] = true });
+            }
+
+            if (codeCheck != AuthenticatorCodeCheck.Valid)
             {
                 // Same lockout as wrong passwords and login codes (5 attempts, 15 minutes).
                 await userManager.AccessFailedAsync(user);

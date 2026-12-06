@@ -1,8 +1,9 @@
 namespace Plataforma.AuthApi.Services.Wallets;
 
 /// <summary>
-/// Periodically forwards withdrawals waiting in the platform to Woovi when the Woovi panel is the approval step
-/// (<c>Wallet:PayoutMode=WooviPanel</c> and <c>Wallet:WithdrawalsRequireApproval=false</c>). Does nothing otherwise.
+/// Periodically moves stalled payouts to review and, when the Woovi panel is the approval step
+/// (<c>Wallet:PayoutMode=WooviPanel</c> and <c>Wallet:WithdrawalsRequireApproval=false</c>), forwards withdrawals
+/// waiting in the platform to Woovi.
 /// </summary>
 public sealed class WithdrawalDispatchService(
     IServiceScopeFactory scopeFactory,
@@ -20,6 +21,7 @@ public sealed class WithdrawalDispatchService(
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var wallets = scope.ServiceProvider.GetRequiredService<IWalletService>();
+                await wallets.FlagStalledPayoutsAsync(stoppingToken);
                 var sent = await wallets.DispatchPendingWithdrawalsAsync(stoppingToken);
                 if (sent > 0)
                 {

@@ -1222,27 +1222,35 @@ public sealed class GameServerHostedService : BackgroundService
             return;
         }
 
-        _ = Task.Run(async () =>
+        foreach (var settlement in settlements)
         {
-            foreach (var settlement in settlements)
+            // One queue per player keeps their changes in order (the balance floors at zero, so order matters);
+            // every retry carries the same settlement id, so the platform applies each change once.
+            EnqueueChipCall($"wallet:{settlement.UserId:N}", validator => PersistWalletDeltaAsync(validator, settlement));
+        }
+    }
+
+    private async Task PersistWalletDeltaAsync(IPlatformTokenValidator validator, PokerWalletSettlement settlement)
+    {
+        for (var attempt = 0; attempt < 6; attempt++)
+        {
+            try
             {
-                try
-                {
-                    await _tokenValidator.ApplyPokerWalletDeltaAsync(
-                        settlement.UserId,
-                        settlement.Delta,
-                        CancellationToken.None);
-                }
-                catch (Exception exception)
-                {
-                    _logger.LogWarning(
-                        exception,
-                        "Failed to persist poker wallet delta {Delta} for user {UserId}.",
-                        settlement.Delta,
-                        settlement.UserId);
-                }
+                await validator.ApplyPokerWalletDeltaAsync(settlement.UserId, settlement.Delta, settlement.SettlementId, CancellationToken.None);
+                return;
             }
-        });
+            catch (Exception exception) when (attempt < 5)
+            {
+                _logger.LogWarning(exception, "Poker wallet delta {Delta} for {UserId}: attempt {Attempt} failed.", settlement.Delta, settlement.UserId, attempt + 1);
+            }
+            catch (Exception exception)
+            {
+                _logger.LogError(exception, "Failed to persist poker wallet delta {Delta} for user {UserId}.", settlement.Delta, settlement.UserId);
+                return;
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(2 << attempt));
+        }
     }
 
     /// <summary>

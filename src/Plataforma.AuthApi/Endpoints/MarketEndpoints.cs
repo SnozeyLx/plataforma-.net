@@ -105,11 +105,24 @@ public static class MarketEndpoints
         string slug,
         ClaimsPrincipal principal,
         IItemMarketService market,
+        HttpRequest request,
         CancellationToken cancellationToken,
-        int quantity = 1) =>
-        TryGetUserId(principal) is { } userId
-            ? ToHttpResult(await market.BuyFromStoreAsync(userId, slug, quantity, cancellationToken))
-            : TypedResults.Unauthorized();
+        int quantity = 1)
+    {
+        if (TryGetUserId(principal) is not { } userId)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        // Optional: the portal sends one key per confirmation, so a double click or a retry never buys twice.
+        var idempotencyKey = request.Headers["Idempotency-Key"].ToString();
+        return ToHttpResult(await market.BuyFromStoreAsync(
+            userId,
+            slug,
+            quantity,
+            string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim(),
+            cancellationToken));
+    }
 
     private static async Task<IResult> CreateBulkListingAsync(
         CreateBulkListingRequest? request,

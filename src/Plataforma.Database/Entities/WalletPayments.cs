@@ -143,6 +143,10 @@ public sealed class WalletWithdrawal
     /// <summary>Gets or sets when it was approved or rejected, in UTC.</summary>
     public DateTime? ReviewedAtUtc { get; set; }
 
+    /// <summary>Gets or sets when Woovi accepted the payment request, in UTC. Null while in Processing means the
+    /// request may never have reached Woovi (the process stopped between the status change and the call).</summary>
+    public DateTime? PayoutRequestedAtUtc { get; set; }
+
     /// <summary>Gets or sets when the bank confirmed it, in UTC.</summary>
     public DateTime? CompletedAtUtc { get; set; }
 

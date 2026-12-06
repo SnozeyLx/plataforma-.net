@@ -28,7 +28,7 @@ public sealed record ChipSessionResponse(
 public sealed record ChipCountRequest(int FaceValue, int Count);
 
 /// <summary>Request from the game server to seat a player with chips from the inventory.</summary>
-public sealed record ChipBuyInRequest(Guid UserId, string GameSlug, IReadOnlyList<ChipCountRequest> Chips);
+public sealed record ChipBuyInRequest(Guid UserId, string GameSlug, IReadOnlyList<ChipCountRequest> Chips, Guid? RequestId = null);
 
 /// <summary>One player's stack after a hand.</summary>
 public sealed record ChipStackReport(Guid SessionId, long StackUnits);

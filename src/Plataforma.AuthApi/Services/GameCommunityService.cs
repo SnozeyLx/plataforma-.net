@@ -209,6 +209,31 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
             return ServiceResult<GameReviewResponse>.Fail(ServiceResultStatus.Forbidden, "Você não pode votar na sua própria avaliação.");
         }
 
+        // Two quick clicks may both see "no vote yet" (insert clashes on the unique key) or both remove it
+        // (the second delete affects no row). The vote is a state, not an event: retry once on the fresh row.
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await ApplyVoteAsync(userId, reviewId, request, cancellationToken);
+                break;
+            }
+            catch (DbUpdateException) when (attempt == 0)
+            {
+                database.ChangeTracker.Clear();
+            }
+        }
+
+        var row = await ProjectReviews(
+                database.GameReviews.AsNoTracking().Where(r => r.Id == reviewId),
+                gameId.Value,
+                userId)
+            .FirstAsync(cancellationToken);
+        return ServiceResult<GameReviewResponse>.Ok(ToReviewResponse(row, isOwn: false));
+    }
+
+    private async Task ApplyVoteAsync(Guid userId, Guid reviewId, VoteGameReviewRequest request, CancellationToken cancellationToken)
+    {
         var vote = await database.GameReviewVotes
             .FirstOrDefaultAsync(v => v.ReviewId == reviewId && v.UserId == userId, cancellationToken);
         if (request.Helpful is null && !request.Funny)
@@ -232,12 +257,6 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
         }
 
         await database.SaveChangesAsync(cancellationToken);
-        var row = await ProjectReviews(
-                database.GameReviews.AsNoTracking().Where(r => r.Id == reviewId),
-                gameId.Value,
-                userId)
-            .FirstAsync(cancellationToken);
-        return ServiceResult<GameReviewResponse>.Ok(ToReviewResponse(row, isOwn: false));
     }
 
     public async Task<ServiceResult<GameReviewResponse>> UpsertReviewAsync(
@@ -412,10 +431,26 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var dayAgo = now.AddDays(-1);
+        await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
+        // Lock the author's row first, so parallel posts (double click, two tabs) run the cooldown and daily-limit
+        // checks one after another instead of all passing on the same snapshot.
+        await database.Users
+            .Where(user => user.Id == userId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(user => user.ConcurrencyStamp, user => user.ConcurrencyStamp), cancellationToken);
         var recent = await database.GameComments.AsNoTracking()
             .Where(c => c.UserId == userId && c.CreatedAtUtc > dayAgo)
-            .Select(c => c.CreatedAtUtc)
+            .OrderByDescending(c => c.CreatedAtUtc)
+            .Select(c => new { c.Id, c.GameId, c.Body, c.CreatedAtUtc })
             .ToListAsync(cancellationToken);
+        var latest = recent.FirstOrDefault();
+        if (latest is not null && latest.GameId == gameId.Value && latest.Body == body && now - latest.CreatedAtUtc < CommentCooldown)
+        {
+            // The same comment sent twice in a row is a repeat of one post: answer with the one already saved.
+            await transaction.CommitAsync(cancellationToken);
+            return ServiceResult<GameCommentResponse>.Created(
+                await BuildOwnCommentResponseAsync(latest.Id, latest.CreatedAtUtc, userId, gameId.Value, author.PlayerName, author.ProfileIconId, body, cancellationToken));
+        }
+
         if (recent.Count >= CommentsPerDayLimit)
         {
             return ServiceResult<GameCommentResponse>.Fail(
@@ -423,7 +458,7 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
                 "Você atingiu o limite de comentários de hoje. Tente novamente amanhã.");
         }
 
-        if (recent.Count > 0 && now - recent.Max() < CommentCooldown)
+        if (latest is not null && now - latest.CreatedAtUtc < CommentCooldown)
         {
             return ServiceResult<GameCommentResponse>.Fail(
                 ServiceResultStatus.Conflict,
@@ -433,15 +468,30 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
         var comment = new GameComment { GameId = gameId.Value, UserId = userId, Body = body, CreatedAtUtc = now };
         database.GameComments.Add(comment);
         await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
+        return ServiceResult<GameCommentResponse>.Created(
+            await BuildOwnCommentResponseAsync(comment.Id, now, userId, gameId.Value, author.PlayerName, author.ProfileIconId, body, cancellationToken));
+    }
+
+    private async Task<GameCommentResponse> BuildOwnCommentResponseAsync(
+        Guid commentId,
+        DateTime createdAtUtc,
+        Guid userId,
+        Guid gameId,
+        string? playerName,
+        int profileIconId,
+        string body,
+        CancellationToken cancellationToken)
+    {
         var ownsGame = await database.GameEntitlements
-            .AnyAsync(e => e.UserId == userId && e.GameId == gameId.Value, cancellationToken);
-        return ServiceResult<GameCommentResponse>.Created(ToCommentResponse(
-            new CommentRow(comment.Id, userId, author.PlayerName, author.ProfileIconId, body, now, ownsGame,
-                await database.Games.AnyAsync(g => g.Id == gameId.Value && g.StudioId != null
-                    && database.StudioMembers.Any(m => m.StudioId == g.StudioId && m.UserId == userId), cancellationToken)),
+            .AnyAsync(e => e.UserId == userId && e.GameId == gameId, cancellationToken);
+        var isDeveloper = await database.Games.AnyAsync(g => g.Id == gameId && g.StudioId != null
+            && database.StudioMembers.Any(m => m.StudioId == g.StudioId && m.UserId == userId), cancellationToken);
+        return ToCommentResponse(
+            new CommentRow(commentId, userId, playerName, profileIconId, body, createdAtUtc, ownsGame, isDeveloper),
             userId,
-            viewerIsAdmin: false));
+            viewerIsAdmin: false);
     }
 
     public async Task<ServiceResult<bool>> DeleteCommentAsync(

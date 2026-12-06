@@ -111,7 +111,7 @@ public static class PokerWalletEndpoints
             return Results.Unauthorized();
         }
 
-        var coins = await walletService.ApplyDeltaAsync(userId, request.Delta, cancellationToken);
+        var coins = await walletService.ApplyDeltaAsync(userId, request.Delta, request.SettlementId, cancellationToken);
         return coins is null ? Results.NotFound() : Results.Ok(new InternalPokerWalletResponse(userId, coins.Value));
     }
 
@@ -170,7 +170,9 @@ public static class PokerWalletEndpoints
         Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out userId)
         && userId != Guid.Empty;
 
-    public sealed record ApplyPokerWalletDeltaRequest(long Delta);
+    /// <param name="Delta">Signed coin change.</param>
+    /// <param name="SettlementId">Id chosen by the game server; retries with the same id are applied once.</param>
+    public sealed record ApplyPokerWalletDeltaRequest(long Delta, Guid? SettlementId = null);
 
     public sealed record InternalPokerWalletResponse(Guid UserId, long Coins);
 }

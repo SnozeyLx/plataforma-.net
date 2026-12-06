@@ -34,4 +34,14 @@ public sealed class JwtOptions
     /// Gets or sets the refresh token lifetime in days.
     /// </summary>
     public int RefreshTokenDays { get; set; } = 14;
+
+    /// <summary>
+    /// Gets or sets how long (seconds) a refresh token that was just rotated may still be presented.
+    /// </summary>
+    /// <remarks>
+    /// Parallel requests (several browser calls, a tab and the game) often refresh with the same token at once.
+    /// Inside this window the late request receives a sibling token pair instead of being treated as token theft;
+    /// after it, or once the session was signed out, reuse still revokes the whole session. 0 disables the window.
+    /// </remarks>
+    public int RefreshReuseGraceSeconds { get; set; } = 30;
 }

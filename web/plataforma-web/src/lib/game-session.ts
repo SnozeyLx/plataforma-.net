@@ -1,12 +1,12 @@
 import { cookies } from "next/headers";
 import {
   accessTokenCookie,
-  isAuthTokensResponse,
   readJson,
   refreshTokenCookie,
   requestAuthApi,
   type AuthTokensResponse,
 } from "@/lib/auth-api";
+import { refreshSessionTokens } from "@/lib/session-refresh";
 
 type GameSessionResult =
   | { kind: "authenticated"; accessToken: string; refreshedTokens?: AuthTokensResponse }
@@ -48,31 +48,18 @@ export async function resolveGameSession(): Promise<GameSessionResult> {
     return { kind: "unauthenticated" };
   }
 
-  const refreshResponse = await requestAuthApi("/refresh", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refreshToken }),
-  });
-  if (!refreshResponse) {
+  const refreshed = await refreshSessionTokens(refreshToken);
+  if (refreshed.kind === "unavailable") {
     return { kind: "unavailable" };
   }
 
-  if (!refreshResponse.ok) {
-    if (refreshResponse.status === 401) {
-      return { kind: "unauthenticated" };
-    }
-
-    return {
-      kind: "upstream-error",
-      status: refreshResponse.status,
-      body: await readJson(refreshResponse),
-    };
+  if (refreshed.kind === "rejected") {
+    return refreshed.status === 401
+      ? { kind: "unauthenticated" }
+      : { kind: "upstream-error", status: refreshed.status, body: refreshed.body };
   }
 
-  const refreshedTokens = await readJson(refreshResponse);
-  if (!isAuthTokensResponse(refreshedTokens)) {
-    return { kind: "unavailable" };
-  }
+  const refreshedTokens = refreshed.tokens;
 
   const userResponse = await validateAccessToken(refreshedTokens.accessToken);
   if (!userResponse) {

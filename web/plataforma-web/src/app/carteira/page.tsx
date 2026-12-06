@@ -292,7 +292,8 @@ export default function WalletMarketPage() {
       const query = item.kind === "Chip" ? `?quantity=${quantity}` : "";
       const result = await apiFetch<WalletPurchaseResult>(
         `/api/platform/items/${encodeURIComponent(item.slug)}/purchase${query}`,
-        { method: "POST" },
+        // One key per confirmed purchase: a repeated request (double submit, retry) returns this same purchase.
+        { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() } },
       );
       pushToast({
         title: item.kind === "Chip" ? "Fichas compradas" : item.kind === "Character" ? "Personagem desbloqueado" : item.kind === "Victory" ? "Vitória desbloqueada" : "Item comprado",

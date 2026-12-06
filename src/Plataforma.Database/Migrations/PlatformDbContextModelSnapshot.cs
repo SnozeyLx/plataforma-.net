@@ -197,8 +197,14 @@ namespace Plataforma.Database.Migrations
                     b.Property<DateTime>("LastSeenAtUtc")
                         .HasColumnType("datetime(6)");
 
+                    b.Property<Guid?>("OpenUserId")
+                        .HasColumnType("char(36)");
+
                     b.Property<DateTime>("OpenedAtUtc")
                         .HasColumnType("datetime(6)");
+
+                    b.Property<Guid?>("RequestId")
+                        .HasColumnType("char(36)");
 
                     b.Property<long>("StackUnits")
                         .HasColumnType("bigint");
@@ -219,6 +225,12 @@ namespace Plataforma.Database.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("GameId");
+
+                    b.HasIndex("OpenUserId")
+                        .IsUnique();
+
+                    b.HasIndex("RequestId")
+                        .IsUnique();
 
                     b.HasIndex("Status", "LastSeenAtUtc");
 
@@ -855,6 +867,30 @@ namespace Plataforma.Database.Migrations
                     b.ToTable("GameWallets");
                 });
 
+            modelBuilder.Entity("Plataforma.Database.Entities.GameWalletDeltaReceipt", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("char(36)");
+
+                    b.Property<DateTime>("AppliedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<long>("Delta")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("GameId")
+                        .HasColumnType("char(36)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("char(36)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "AppliedAtUtc");
+
+                    b.ToTable("GameWalletDeltaReceipts");
+                });
+
             modelBuilder.Entity("Plataforma.Database.Entities.MarketListing", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1181,6 +1217,23 @@ namespace Plataforma.Database.Migrations
                     b.ToTable("UserAchievementProgress");
                 });
 
+            modelBuilder.Entity("Plataforma.Database.Entities.UserAuthenticatorCodeUse", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("char(36)");
+
+                    b.Property<string>("CodeHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<DateTime>("UsedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.HasKey("UserId", "CodeHash");
+
+                    b.ToTable("UserAuthenticatorCodeUses");
+                });
+
             modelBuilder.Entity("Plataforma.Database.Entities.UserBlock", b =>
                 {
                     b.Property<Guid>("BlockerUserId")
@@ -1477,6 +1530,9 @@ namespace Plataforma.Database.Migrations
                     b.Property<string>("FailureReason")
                         .HasMaxLength(500)
                         .HasColumnType("varchar(500)");
+
+                    b.Property<DateTime?>("PayoutRequestedAtUtc")
+                        .HasColumnType("datetime(6)");
 
                     b.Property<string>("PixKey")
                         .IsRequired()
@@ -1939,6 +1995,15 @@ namespace Plataforma.Database.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Plataforma.Database.Entities.GameWalletDeltaReceipt", b =>
+                {
+                    b.HasOne("Plataforma.Database.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Plataforma.Database.Entities.MarketListing", b =>
                 {
                     b.HasOne("Plataforma.Database.Entities.UserInventoryItem", null)
@@ -2009,6 +2074,15 @@ namespace Plataforma.Database.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("Plataforma.Database.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Plataforma.Database.Entities.UserAuthenticatorCodeUse", b =>
+                {
                     b.HasOne("Plataforma.Database.Identity.ApplicationUser", null)
                         .WithMany()
                         .HasForeignKey("UserId")

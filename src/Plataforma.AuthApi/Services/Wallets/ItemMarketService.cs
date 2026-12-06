@@ -27,6 +27,12 @@ public interface IItemMarketService
     /// <summary>Buys several copies from the store at once (only chips can be bought in quantity).</summary>
     Task<ServiceResult<WalletPurchaseResponse>> BuyFromStoreAsync(Guid userId, string slug, int quantity, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Buys from the store with a client idempotency key (e.g. the <c>Idempotency-Key</c> header): repeating the
+    /// same key (double click, retry after a timeout) returns the first purchase instead of buying again.
+    /// </summary>
+    Task<ServiceResult<WalletPurchaseResponse>> BuyFromStoreAsync(Guid userId, string slug, int quantity, string? idempotencyKey, CancellationToken cancellationToken);
+
     /// <summary>Lists active market listings, cheapest first.</summary>
     Task<IReadOnlyList<MarketListingResponse>> ListListingsAsync(Guid? viewerUserId, string? itemSlug, CancellationToken cancellationToken);
 
@@ -157,8 +163,28 @@ public sealed class ItemMarketService(
         BuyFromStoreAsync(userId, slug, 1, cancellationToken);
 
     /// <inheritdoc />
-    public async Task<ServiceResult<WalletPurchaseResponse>> BuyFromStoreAsync(Guid userId, string slug, int quantity, CancellationToken cancellationToken)
+    public Task<ServiceResult<WalletPurchaseResponse>> BuyFromStoreAsync(Guid userId, string slug, int quantity, CancellationToken cancellationToken) =>
+        BuyFromStoreAsync(userId, slug, quantity, null, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<ServiceResult<WalletPurchaseResponse>> BuyFromStoreAsync(
+        Guid userId,
+        string slug,
+        int quantity,
+        string? idempotencyKey,
+        CancellationToken cancellationToken)
     {
+        if (idempotencyKey is not null && !IsValidIdempotencyKey(idempotencyKey))
+        {
+            return ServiceResult<WalletPurchaseResponse>.Fail(ServiceResultStatus.ValidationFailed, "Idempotency-Key inválida (até 64 letras, números, - ou _).");
+        }
+
+        var ledgerKey = idempotencyKey is null ? null : $"item-purchase:{userId:N}:{idempotencyKey}";
+        if (ledgerKey is not null && await FindRepeatedPurchaseAsync(userId, ledgerKey, cancellationToken) is { } repeated)
+        {
+            return repeated;
+        }
+
         var item = await database.GameItems.AsNoTracking().SingleOrDefaultAsync(entry => entry.Slug == slug, cancellationToken);
         if (item is null || item.Status != GameItemStatus.Active || !item.IsSoldInStore)
         {
@@ -214,9 +240,30 @@ public sealed class ItemMarketService(
         }
 
         var description = quantity == 1 ? $"Item da loja: {item.Name}" : $"Item da loja: {quantity}x {item.Name}";
-        var posted = await ledger.PostAsync(
-            new LedgerEntry(userId, WalletTransactionType.ItemPurchase, -totalCents, description, $"item-purchase:{copies[0].Id}", "InventoryItem", copies[0].Id),
-            cancellationToken);
+        LedgerPostResult posted;
+        try
+        {
+            posted = await ledger.PostAsync(
+                new LedgerEntry(userId, WalletTransactionType.ItemPurchase, -totalCents, description, ledgerKey ?? $"item-purchase:{copies[0].Id}", "InventoryItem", copies[0].Id),
+                cancellationToken);
+        }
+        catch (DbUpdateException) when (ledgerKey is not null)
+        {
+            // The same key was being bought at this very moment and won: undo this one (stock included).
+            await transaction.RollbackAsync(CancellationToken.None);
+            database.ChangeTracker.Clear();
+            return await FindRepeatedPurchaseAsync(userId, ledgerKey, cancellationToken)
+                ?? ServiceResult<WalletPurchaseResponse>.Fail(ServiceResultStatus.Conflict, "Compra repetida; atualize a página.");
+        }
+
+        if (posted.Status == LedgerPostStatus.AlreadyApplied && ledgerKey is not null)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            database.ChangeTracker.Clear();
+            return await FindRepeatedPurchaseAsync(userId, ledgerKey, cancellationToken)
+                ?? ServiceResult<WalletPurchaseResponse>.Fail(ServiceResultStatus.Conflict, "Compra repetida; atualize a página.");
+        }
+
         if (posted.Status == LedgerPostStatus.InsufficientFunds)
         {
             // Rolling back also returns the claimed units to the store.
@@ -233,6 +280,35 @@ public sealed class ItemMarketService(
         return ServiceResult<WalletPurchaseResponse>.Created(
             new WalletPurchaseResponse(await LoadInventoryItemAsync(copies[0].Id, cancellationToken), posted.BalanceCents, quantity));
     }
+
+    /// <summary>The purchase already made with this key, answered again (200 instead of 201).</summary>
+    private async Task<ServiceResult<WalletPurchaseResponse>?> FindRepeatedPurchaseAsync(Guid userId, string ledgerKey, CancellationToken cancellationToken)
+    {
+        var entry = await database.WalletTransactions.AsNoTracking()
+            .Where(transaction => transaction.UserId == userId && transaction.IdempotencyKey == ledgerKey)
+            .Select(transaction => new { transaction.ReferenceId })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (entry?.ReferenceId is not { } firstCopyId)
+        {
+            return null;
+        }
+
+        var first = await database.UserInventoryItems.AsNoTracking()
+            .Where(copy => copy.Id == firstCopyId)
+            .Select(copy => new { copy.ItemId, copy.AcquiredAtUtc })
+            .SingleAsync(cancellationToken);
+        var quantity = await database.UserInventoryItems.AsNoTracking().CountAsync(
+            copy => copy.ItemId == first.ItemId && copy.AcquiredAtUtc == first.AcquiredAtUtc && copy.AcquisitionType == "StorePurchase"
+                && (copy.UserId == userId || copy.Id == firstCopyId),
+            cancellationToken);
+        return ServiceResult<WalletPurchaseResponse>.Ok(new WalletPurchaseResponse(
+            await LoadInventoryItemAsync(firstCopyId, cancellationToken),
+            await ledger.ReadBalanceAsync(userId, cancellationToken),
+            Math.Max(1, quantity)));
+    }
+
+    private static bool IsValidIdempotencyKey(string key) =>
+        key.Length is > 0 and <= 64 && key.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_');
 
     /// <inheritdoc />
     public async Task<ServiceResult<IReadOnlyList<MarketListingResponse>>> CreateBulkListingAsync(
@@ -582,8 +658,6 @@ public sealed class ItemMarketService(
                 cancellationToken);
         }
 
-        await UpdateMarketQuoteAsync(row.item, nowUtc, cancellationToken);
-
         database.UserNotifications.Add(new UserNotification
         {
             UserId = row.listing.SellerUserId,
@@ -595,6 +669,7 @@ public sealed class ItemMarketService(
         });
         await database.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        await RefreshMarketQuoteAsync(row.item, nowUtc);
 
         logger.LogInformation(
             "Listing {ListingId} sold to {BuyerId} for {Price} cents (fee {Fee}).",
@@ -726,6 +801,30 @@ public sealed class ItemMarketService(
     /// Recomputes the market quote after a sale: the median of the latest sales in the window (this sale included).
     /// The median ignores isolated outliers, so one sale at an absurd price barely moves the quote.
     /// </summary>
+    /// <summary>
+    /// Recomputes the item's market quote after a sale is committed. The item row is locked before the recent
+    /// sales are read, so of two sales finishing together the later writer always sees both: the stored quote
+    /// cannot go back to a median that misses a sale. Best effort: the sale itself is already done.
+    /// </summary>
+    private async Task RefreshMarketQuoteAsync(GameItem item, DateTime nowUtc)
+    {
+        try
+        {
+            await using var transaction = await database.Database.BeginTransactionAsync(CancellationToken.None);
+            await database.GameItems
+                .Where(entry => entry.Id == item.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(entry => entry.UpdatedAtUtc, entry => entry.UpdatedAtUtc), CancellationToken.None);
+            await UpdateMarketQuoteAsync(item, nowUtc, CancellationToken.None);
+            await database.SaveChangesAsync(CancellationToken.None);
+            await transaction.CommitAsync(CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is DbUpdateException or InvalidOperationException or System.Data.Common.DbException)
+        {
+            database.ChangeTracker.Clear();
+            logger.LogWarning(exception, "Could not refresh the market quote of item {ItemId}.", item.Id);
+        }
+    }
+
     private async Task UpdateMarketQuoteAsync(GameItem item, DateTime nowUtc, CancellationToken cancellationToken)
     {
         var sinceUtc = nowUtc.AddDays(-rules.MarketQuoteWindowDays);
@@ -787,25 +886,48 @@ public sealed class ItemMarketService(
     {
         var itemIds = items.Select(item => item.Id).ToArray();
         var cutoffUtc = timeProvider.GetUtcNow().UtcDateTime.AddDays(-7);
-        var history = await database.GameItemPriceHistory
+        // Per item only the baseline is needed: the last point at or before the cutoff or, for a newer item, its
+        // first point. Find those dates by aggregation and load just those rows; the history grows with every sale.
+        var lastBefore = await database.GameItemPriceHistory
             .AsNoTracking()
-            .Where(point => itemIds.Contains(point.ItemId))
-            .Select(point => new { point.ItemId, point.PriceCents, point.RecordedAtUtc })
+            .Where(point => itemIds.Contains(point.ItemId) && point.RecordedAtUtc <= cutoffUtc)
+            .GroupBy(point => point.ItemId)
+            .Select(group => new { ItemId = group.Key, At = group.Max(point => point.RecordedAtUtc) })
             .ToListAsync(cancellationToken);
+        var firstAfter = await database.GameItemPriceHistory
+            .AsNoTracking()
+            .Where(point => itemIds.Contains(point.ItemId) && point.RecordedAtUtc > cutoffUtc)
+            .GroupBy(point => point.ItemId)
+            .Select(group => new { ItemId = group.Key, At = group.Min(point => point.RecordedAtUtc) })
+            .ToListAsync(cancellationToken);
+        var baselineAt = firstAfter.ToDictionary(entry => entry.ItemId, entry => entry.At);
+        foreach (var entry in lastBefore)
+        {
+            baselineAt[entry.ItemId] = entry.At;
+        }
 
         var result = new Dictionary<Guid, decimal>();
+        if (baselineAt.Count == 0)
+        {
+            return result;
+        }
+
+        var baselineTimes = baselineAt.Values.Distinct().ToArray();
+        var baselineRows = await database.GameItemPriceHistory
+            .AsNoTracking()
+            .Where(point => itemIds.Contains(point.ItemId) && baselineTimes.Contains(point.RecordedAtUtc))
+            .Select(point => new { point.Id, point.ItemId, point.PriceCents, point.RecordedAtUtc })
+            .ToListAsync(cancellationToken);
+        var baselines = baselineRows
+            .Where(point => baselineAt.TryGetValue(point.ItemId, out var at) && point.RecordedAtUtc == at)
+            .GroupBy(point => point.ItemId)
+            .ToDictionary(group => group.Key, group => group.OrderByDescending(point => point.Id).First().PriceCents);
+
         foreach (var item in items)
         {
-            var points = history.Where(point => point.ItemId == item.Id).OrderBy(point => point.RecordedAtUtc).ToList();
-            if (points.Count == 0)
+            if (baselines.TryGetValue(item.Id, out var baselinePrice) && baselinePrice > 0)
             {
-                continue;
-            }
-
-            var baseline = points.LastOrDefault(point => point.RecordedAtUtc <= cutoffUtc) ?? points[0];
-            if (baseline.PriceCents > 0)
-            {
-                result[item.Id] = Math.Round((item.CurrentPriceCents - baseline.PriceCents) * 100m / baseline.PriceCents, 1);
+                result[item.Id] = Math.Round((item.CurrentPriceCents - baselinePrice) * 100m / baselinePrice, 1);
             }
         }
 

@@ -26,7 +26,11 @@ public sealed class PokerWalletService(
         return wallet?.Coins;
     }
 
-    public async Task<long?> ApplyDeltaAsync(Guid userId, long delta, CancellationToken cancellationToken)
+    /// <summary>
+    /// Applies a signed coin change. With <paramref name="settlementId"/>, a retry of the same report (the game server
+    /// timed out waiting) returns the current balance without applying the change again.
+    /// </summary>
+    public async Task<long?> ApplyDeltaAsync(Guid userId, long delta, Guid? settlementId, CancellationToken cancellationToken)
     {
         var wallet = await GetOrCreateAsync(userId, cancellationToken);
         if (wallet is null)
@@ -40,6 +44,24 @@ public sealed class PokerWalletService(
         }
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        if (settlementId is { } receiptId)
+        {
+            var receipt = new GameWalletDeltaReceipt { Id = receiptId, UserId = userId, GameId = wallet.GameId, Delta = delta, AppliedAtUtc = now };
+            dbContext.GameWalletDeltaReceipts.Add(receipt);
+            try
+            {
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException)
+            {
+                // Already applied by an earlier attempt of the same report.
+                await transaction.RollbackAsync(CancellationToken.None);
+                dbContext.Entry(receipt).State = EntityState.Detached;
+                return await ReadCoinsAsync(userId, wallet.GameId, cancellationToken);
+            }
+        }
+
         if (delta > 0)
         {
             await dbContext.GameWallets
@@ -66,12 +88,16 @@ public sealed class PokerWalletService(
                     cancellationToken);
         }
 
-        return await dbContext.GameWallets
+        await transaction.CommitAsync(cancellationToken);
+        return await ReadCoinsAsync(userId, wallet.GameId, cancellationToken);
+    }
+
+    private Task<long?> ReadCoinsAsync(Guid userId, Guid gameId, CancellationToken cancellationToken) =>
+        dbContext.GameWallets
             .AsNoTracking()
-            .Where(entry => entry.UserId == userId && entry.GameId == wallet.GameId)
+            .Where(entry => entry.UserId == userId && entry.GameId == gameId)
             .Select(entry => (long?)entry.Coins)
             .SingleAsync(cancellationToken);
-    }
 
     public async Task<PokerWalletStatus?> ClaimBonusAsync(Guid userId, CancellationToken cancellationToken)
     {

@@ -135,6 +135,7 @@ public sealed class PlatformTokenValidator : IPlatformTokenValidator
     public async Task<long?> ApplyPokerWalletDeltaAsync(
         Guid userId,
         long delta,
+        Guid settlementId,
         CancellationToken cancellationToken)
     {
         if (delta == 0 || string.IsNullOrEmpty(_internalWalletKey))
@@ -146,8 +147,13 @@ public sealed class PlatformTokenValidator : IPlatformTokenValidator
             HttpMethod.Post,
             $"/api/internal/games/poker-party/wallets/{userId:D}/delta");
         request.Headers.Add(InternalWalletHeader, _internalWalletKey);
-        request.Content = JsonContent.Create(new ApplyWalletDeltaRequest(delta));
+        request.Content = JsonContent.Create(new ApplyWalletDeltaRequest(delta, settlementId));
         using var response = await _httpClient.SendAsync(request, cancellationToken);
+        if ((int)response.StatusCode >= 500)
+        {
+            throw new HttpRequestException($"Platform answered {(int)response.StatusCode} to a wallet delta.");
+        }
+
         if (!response.IsSuccessStatusCode)
         {
             return null;
@@ -172,6 +178,9 @@ public sealed class PlatformTokenValidator : IPlatformTokenValidator
         return profile is not null && (profile.IsAdmin || profile.IsStudioMember);
     }
 
+    /// <summary>Buy-in attempts on network failures, timeouts or 5xx (all with the same request id).</summary>
+    private const int MaxBuyInAttempts = 3;
+
     /// <inheritdoc />
     public async Task<ChipBuyInResult> ChipBuyInAsync(
         string tableKey,
@@ -184,10 +193,39 @@ public sealed class PlatformTokenValidator : IPlatformTokenValidator
             return new ChipBuyInResult(false, Guid.Empty, 0, "Mesas de fichas indisponíveis no momento.");
         }
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/internal/chip-tables/{Uri.EscapeDataString(tableKey)}/sessions");
-        request.Headers.Add(InternalWalletHeader, _internalWalletKey);
-        request.Content = JsonContent.Create(new ChipBuyInBody(userId, "poker-party", chips));
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        // One id for every attempt: if a timeout hides a buy-in that did succeed, the retry gets that same session
+        // back instead of being refused ("already at a table") while the chips stay locked.
+        var requestId = Guid.NewGuid();
+        HttpResponseMessage? received = null;
+        for (var attempt = 1; received is null; attempt++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/internal/chip-tables/{Uri.EscapeDataString(tableKey)}/sessions");
+            request.Headers.Add(InternalWalletHeader, _internalWalletKey);
+            request.Content = JsonContent.Create(new ChipBuyInBody(userId, "poker-party", chips, requestId));
+            try
+            {
+                var attemptResponse = await _httpClient.SendAsync(request, cancellationToken);
+                if ((int)attemptResponse.StatusCode >= 500 && attempt < MaxBuyInAttempts)
+                {
+                    attemptResponse.Dispose();
+                }
+                else
+                {
+                    received = attemptResponse;
+                    break;
+                }
+            }
+            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException
+                && !cancellationToken.IsCancellationRequested
+                && attempt < MaxBuyInAttempts)
+            {
+                // Network failure or timeout: retry below with the same request id.
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), cancellationToken);
+        }
+
+        using var response = received;
         if (response.IsSuccessStatusCode)
         {
             var session = await response.Content.ReadFromJsonAsync<ChipSessionBody>(cancellationToken);
@@ -318,7 +356,7 @@ public sealed class PlatformTokenValidator : IPlatformTokenValidator
 
     private sealed record CurrentUserResponse(Guid UserId, string Email, string? PlayerName, bool IsAdmin = false, bool IsStudioMember = false);
 
-    private sealed record ChipBuyInBody(Guid UserId, string GameSlug, IReadOnlyList<ChipCount> Chips);
+    private sealed record ChipBuyInBody(Guid UserId, string GameSlug, IReadOnlyList<ChipCount> Chips, Guid RequestId);
 
     private sealed record ChipSessionBody(Guid SessionId, long BuyInUnits);
 
@@ -334,5 +372,5 @@ public sealed class PlatformTokenValidator : IPlatformTokenValidator
 
     private sealed record WalletCoinsResponse(long Coins);
 
-    private sealed record ApplyWalletDeltaRequest(long Delta);
+    private sealed record ApplyWalletDeltaRequest(long Delta, Guid SettlementId);
 }

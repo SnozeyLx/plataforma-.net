@@ -216,6 +216,105 @@ public sealed class ChipTableServiceTests
         Assert.AreEqual(10, await FaceValueAsync(bruno));
     }
 
+    [TestMethod]
+    public async Task BuyIn_RetriedWithTheSameRequestId_ReturnsTheSameSessionWithoutLockingMore()
+    {
+        await GiveAsync(alice, (10, 4));
+        var requestId = Guid.NewGuid();
+        var request = BuyIn(alice, (10, 2)) with { RequestId = requestId };
+
+        var first = await WithChipsAsync(chips => chips.BuyInAsync(Table, request, default));
+        var retry = await WithChipsAsync(chips => chips.BuyInAsync(Table, request, default));
+        var wallet = await WithChipsAsync(chips => chips.GetChipsAsync(alice, "poker-party", default));
+
+        Assert.AreEqual(ServiceResultStatus.Created, first.Status);
+        Assert.AreEqual(ServiceResultStatus.Ok, retry.Status);
+        Assert.AreEqual(first.Value!.SessionId, retry.Value!.SessionId);
+        Assert.AreEqual(20, wallet!.InPlayUnits);
+    }
+
+    [TestMethod]
+    public async Task CashOut_FreesThePlayerForAnotherTable()
+    {
+        await GiveAsync(alice, (10, 4));
+        var first = await WithChipsAsync(chips => chips.BuyInAsync(Table, BuyIn(alice, (10, 2)), default));
+        await WithChipsAsync(chips => chips.CashOutAsync(first.Value!.SessionId, "Left", default));
+
+        var second = await WithChipsAsync(chips => chips.BuyInAsync("lobby-2", BuyIn(alice, (10, 2)), default));
+
+        Assert.AreEqual(ServiceResultStatus.Created, second.Status);
+    }
+
+    [TestMethod]
+    public async Task ParallelBuyIns_OpenOnlyOneTable()
+    {
+        TestDatabase.RequireMySqlForConcurrency();
+        await GiveAsync(alice, (10, 10));
+
+        var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(index =>
+            Task.Run(() => WithChipsAsync(chips => chips.BuyInAsync($"lobby-{index}", BuyIn(alice, (10, 2)), default)))));
+
+        Assert.AreEqual(1, results.Count(result => result.Status == ServiceResultStatus.Created));
+        await using var context = fixture.Database.CreateContext();
+        Assert.AreEqual(1, await context.ChipTableSessions.CountAsync(session => session.UserId == alice && session.Status == ChipTableSessionStatus.Open));
+        Assert.AreEqual(2, await context.UserInventoryItems.CountAsync(copy => copy.UserId == alice && copy.Status == InventoryItemStatus.InPlay));
+    }
+
+    [TestMethod]
+    public async Task HandAndCashOutAtTheSameTime_NeverCreateOrDestroyChips()
+    {
+        TestDatabase.RequireMySqlForConcurrency();
+        for (var round = 0; round < 8; round++)
+        {
+            var loser = await fixture.Database.AddUserAsync($"perde{round}");
+            var winner = await fixture.Database.AddUserAsync($"ganha{round}");
+            var table = $"mesa-{round}";
+            await GiveAsync(loser, (50, 1));
+            await GiveAsync(winner, (10, 5));
+            var l = (await WithChipsAsync(chips => chips.BuyInAsync(table, BuyIn(loser, (50, 1)), default))).Value!.SessionId;
+            var w = (await WithChipsAsync(chips => chips.BuyInAsync(table, BuyIn(winner, (10, 5)), default))).Value!.SessionId;
+
+            // The loser leaves while the hand that takes all their chips is being reported.
+            await Task.WhenAll(
+                Task.Run(() => WithChipsAsync(chips => chips.SettleHandAsync(table, Hand($"h{round}", (l, 0), (w, 100)), default))),
+                Task.Run(() => WithChipsAsync(chips => chips.CashOutAsync(l, "Left", default))));
+            await WithChipsAsync(chips => chips.CashOutAsync(w, "Left", default));
+
+            Assert.AreEqual(100, await FaceValueAsync(loser) + await FaceValueAsync(winner), $"Rodada {round}: o valor das fichas mudou.");
+        }
+    }
+
+    [TestMethod]
+    public async Task ParallelCashOuts_NeverShareTheSameBankChip()
+    {
+        TestDatabase.RequireMySqlForConcurrency();
+        for (var round = 0; round < 6; round++)
+        {
+            // Two tables; at each, a loser leaves first so the bank holds a 50 for each winner.
+            var winners = new List<(Guid User, Guid Session)>();
+            for (var table = 0; table < 2; table++)
+            {
+                var loser = await fixture.Database.AddUserAsync($"p{round}x{table}");
+                var winner = await fixture.Database.AddUserAsync($"g{round}x{table}");
+                var key = $"m{round}x{table}";
+                await GiveAsync(loser, (50, 1));
+                await GiveAsync(winner, (10, 5));
+                var l = (await WithChipsAsync(chips => chips.BuyInAsync(key, BuyIn(loser, (50, 1)), default))).Value!.SessionId;
+                var w = (await WithChipsAsync(chips => chips.BuyInAsync(key, BuyIn(winner, (10, 5)), default))).Value!.SessionId;
+                await WithChipsAsync(chips => chips.SettleHandAsync(key, Hand("h", (l, 0), (w, 100)), default));
+                await WithChipsAsync(chips => chips.CashOutAsync(l, "Left", default));
+                winners.Add((winner, w));
+            }
+
+            await Task.WhenAll(winners.Select(entry => Task.Run(() => WithChipsAsync(chips => chips.CashOutAsync(entry.Session, "Left", default)))));
+
+            foreach (var (user, _) in winners)
+            {
+                Assert.AreEqual(100, await FaceValueAsync(user), $"Rodada {round}: um vencedor recebeu menos do que ganhou.");
+            }
+        }
+    }
+
     private async Task<(Guid Alice, Guid Bruno)> SeatBothAsync()
     {
         await GiveAsync(alice, (50, 1));

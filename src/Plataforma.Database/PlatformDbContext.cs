@@ -38,6 +38,9 @@ public sealed class PlatformDbContext(
     /// </summary>
     public DbSet<GameWallet> GameWallets => Set<GameWallet>();
 
+    /// <summary>Gets coin changes already applied from game servers (idempotent settlement).</summary>
+    public DbSet<GameWalletDeltaReceipt> GameWalletDeltaReceipts => Set<GameWalletDeltaReceipt>();
+
     /// <summary>
     /// Gets the recorded game sessions.
     /// </summary>
@@ -155,6 +158,9 @@ public sealed class PlatformDbContext(
 
     /// <summary>Gets the settled chip table hands (idempotency).</summary>
     public DbSet<ChipHandSettlement> ChipHandSettlements => Set<ChipHandSettlement>();
+
+    /// <summary>Gets authenticator codes already accepted (single-use second factor).</summary>
+    public DbSet<UserAuthenticatorCodeUse> UserAuthenticatorCodeUses => Set<UserAuthenticatorCodeUse>();
 
     /// <inheritdoc />
     protected override void OnModelCreating(ModelBuilder builder)
@@ -464,6 +470,17 @@ public sealed class PlatformDbContext(
                 .HasForeignKey(wallet => wallet.GameId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(wallet => new { wallet.GameId, wallet.Coins });
+        });
+
+        builder.Entity<GameWalletDeltaReceipt>(entity =>
+        {
+            entity.HasKey(receipt => receipt.Id);
+            entity.Property(receipt => receipt.Id).ValueGeneratedNever();
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(receipt => receipt.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(receipt => new { receipt.UserId, receipt.AppliedAtUtc });
         });
 
         builder.Entity<GameSession>(entity =>
@@ -867,11 +884,23 @@ public sealed class PlatformDbContext(
             entity.HasIndex(session => new { session.UserId, session.Status });
             entity.HasIndex(session => new { session.TableKey, session.Status });
             entity.HasIndex(session => new { session.Status, session.LastSeenAtUtc });
+            entity.HasIndex(session => session.OpenUserId).IsUnique();
+            entity.HasIndex(session => session.RequestId).IsUnique();
             entity.ToTable(table =>
             {
                 table.HasCheckConstraint("CK_ChipTableSessions_BuyInPositive", "BuyInUnits > 0");
                 table.HasCheckConstraint("CK_ChipTableSessions_StackNotNegative", "StackUnits >= 0");
             });
+        });
+
+        builder.Entity<UserAuthenticatorCodeUse>(entity =>
+        {
+            entity.HasKey(use => new { use.UserId, use.CodeHash });
+            entity.Property(use => use.CodeHash).HasMaxLength(64).IsRequired();
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(use => use.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         builder.Entity<ChipHandSettlement>(entity =>

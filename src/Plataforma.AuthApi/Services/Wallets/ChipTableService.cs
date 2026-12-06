@@ -110,12 +110,19 @@ public sealed class ChipTableService(
             return ServiceResult<ChipSessionResponse>.Fail(ServiceResultStatus.ValidationFailed, "Entrada acima do limite.");
         }
 
+        // A retried buy-in (the game server timed out waiting for us) gets the session it already created.
+        var previous = await FindByRequestAsync(request, cancellationToken);
+        if (previous is not null)
+        {
+            return previous;
+        }
+
         var alreadySeated = await database.ChipTableSessions.AnyAsync(
             session => session.UserId == request.UserId && session.Status == ChipTableSessionStatus.Open,
             cancellationToken);
         if (alreadySeated)
         {
-            return ServiceResult<ChipSessionResponse>.Fail(ServiceResultStatus.Conflict, "Você já está em uma mesa de fichas. Saia dela antes de entrar em outra.");
+            return AlreadySeated();
         }
 
         var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
@@ -127,13 +134,25 @@ public sealed class ChipTableService(
             BuyInUnits = buyIn,
             StackUnits = buyIn,
             Status = ChipTableSessionStatus.Open,
+            OpenUserId = request.UserId,
+            RequestId = request.RequestId,
             OpenedAtUtc = nowUtc,
             LastSeenAtUtc = nowUtc
         };
 
         await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
         database.ChipTableSessions.Add(session);
-        await database.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await database.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            // A concurrent buy-in won: the same request (retry) or another table for this player.
+            await transaction.RollbackAsync(CancellationToken.None);
+            database.ChangeTracker.Clear();
+            return await FindByRequestAsync(request, cancellationToken) ?? AlreadySeated();
+        }
 
         foreach (var (face, count) in wanted)
         {
@@ -191,14 +210,31 @@ public sealed class ChipTableService(
         }
 
         var sessionIds = reports.Select(report => report.SessionId).ToArray();
+        var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
         await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
-        var sessions = await database.ChipTableSessions
+
+        // 1. Claim the hand: a concurrent retry of the same hand waits here and then sees it as settled.
+        var settlement = new ChipHandSettlement { TableKey = tableKey, HandKey = request.HandKey, SettledAtUtc = nowUtc };
+        database.ChipHandSettlements.Add(settlement);
+        try
+        {
+            await database.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            database.ChangeTracker.Clear();
+            return ServiceResult<ChipHandSettlementResponse>.Ok(new ChipHandSettlementResponse(tableKey, request.HandKey, 0, true));
+        }
+
+        var sessions = await database.ChipTableSessions.AsNoTracking()
             .Where(session => sessionIds.Contains(session.Id))
             .ToListAsync(cancellationToken);
         if (sessions.Count != reports.Count
             || sessions.Any(session => session.TableKey != tableKey || session.Status != ChipTableSessionStatus.Open))
         {
             await transaction.RollbackAsync(CancellationToken.None);
+            database.ChangeTracker.Clear();
             return ServiceResult<ChipHandSettlementResponse>.Fail(ServiceResultStatus.Conflict, "Algum jogador da mão não está sentado nesta mesa.");
         }
 
@@ -208,41 +244,39 @@ public sealed class ChipTableService(
         if (before != after)
         {
             await transaction.RollbackAsync(CancellationToken.None);
+            database.ChangeTracker.Clear();
             logger.LogError("Chip hand {TableKey}/{HandKey} rejected: stacks went from {Before} to {After}.", tableKey, request.HandKey, before, after);
             return ServiceResult<ChipHandSettlementResponse>.Fail(ServiceResultStatus.ValidationFailed, "A soma das fichas da mesa mudou; mão rejeitada.");
         }
 
-        var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
+        // 2. Each stack changes only if the session is still open with the stack this hand started from. A cash-out
+        //    (or the sweeper) closing a seat meanwhile makes the whole hand fail, so no chip is created or lost.
         long moved = 0;
         foreach (var session in sessions)
         {
             var stack = reports.First(report => report.SessionId == session.Id).StackUnits;
             moved += Math.Max(0, stack - session.StackUnits);
-            session.StackUnits = stack;
-            session.LastSeenAtUtc = nowUtc;
+            var expected = session.StackUnits;
+            var updated = await database.ChipTableSessions
+                .Where(entry => entry.Id == session.Id && entry.Status == ChipTableSessionStatus.Open && entry.StackUnits == expected)
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(entry => entry.StackUnits, stack)
+                        .SetProperty(entry => entry.LastSeenAtUtc, nowUtc),
+                    cancellationToken);
+            if (updated != 1)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                database.ChangeTracker.Clear();
+                logger.LogWarning("Chip hand {TableKey}/{HandKey} rejected: session {SessionId} changed while settling.", tableKey, request.HandKey, session.Id);
+                return ServiceResult<ChipHandSettlementResponse>.Fail(ServiceResultStatus.Conflict, "Um jogador saiu da mesa enquanto a mão era registrada; mão rejeitada.");
+            }
         }
 
-        database.ChipHandSettlements.Add(new ChipHandSettlement
-        {
-            TableKey = tableKey,
-            HandKey = request.HandKey,
-            MovedUnits = moved,
-            SettledAtUtc = nowUtc
-        });
-
-        try
-        {
-            await database.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-        }
-        catch (DbUpdateException)
-        {
-            // A concurrent retry of the same hand won the unique (TableKey, HandKey) row.
-            await transaction.RollbackAsync(CancellationToken.None);
-            database.ChangeTracker.Clear();
-            return ServiceResult<ChipHandSettlementResponse>.Ok(new ChipHandSettlementResponse(tableKey, request.HandKey, 0, true));
-        }
-
+        await database.ChipHandSettlements
+            .Where(entry => entry.Id == settlement.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(entry => entry.MovedUnits, moved), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return ServiceResult<ChipHandSettlementResponse>.Ok(new ChipHandSettlementResponse(tableKey, request.HandKey, moved, false));
     }
 
@@ -275,6 +309,7 @@ public sealed class ChipTableService(
             .ExecuteUpdateAsync(
                 setters => setters
                     .SetProperty(session => session.Status, ChipTableSessionStatus.Closed)
+                    .SetProperty(session => session.OpenUserId, (Guid?)null)
                     .SetProperty(session => session.CloseReason, Truncate(reason, 32))
                     .SetProperty(session => session.ClosedAtUtc, nowUtc),
                 cancellationToken);
@@ -321,7 +356,9 @@ public sealed class ChipTableService(
         await database.SaveChangesAsync(cancellationToken);
 
         // 3. Pay the rest from the bank, largest denomination first; mint only what the bank does not have.
-        var paid = new List<UserInventoryItem>();
+        //    Bank chips move with a conditional UPDATE (still the bank's?), so two cash-outs running at the same
+        //    time can never both take the same chip: the loser simply picks other chips (or mints).
+        var paidCount = new Dictionary<int, int>();
         foreach (var chip in chips.OrderByDescending(chip => chip.FaceValue))
         {
             var face = chip.FaceValue!.Value;
@@ -331,23 +368,34 @@ public sealed class ChipTableService(
                 continue;
             }
 
-            var fromBank = await database.UserInventoryItems
-                .Where(copy => copy.UserId == BankUserId && copy.ItemId == chip.Id && copy.Status == InventoryItemStatus.Owned)
-                .OrderBy(copy => copy.AcquiredAtUtc)
-                .Take(needed)
-                .ToListAsync(cancellationToken);
-            foreach (var copy in fromBank)
+            var fromBank = 0;
+            for (var attempt = 0; attempt < 3 && fromBank < needed; attempt++)
             {
-                copy.UserId = session.UserId;
-                copy.AcquisitionType = "TableWin";
-                copy.AcquiredPriceCents = 0;
-                copy.AcquiredAtUtc = nowUtc;
-                paid.Add(copy);
+                var candidates = await database.UserInventoryItems.AsNoTracking()
+                    .Where(copy => copy.UserId == BankUserId && copy.ItemId == chip.Id && copy.Status == InventoryItemStatus.Owned)
+                    .OrderBy(copy => copy.AcquiredAtUtc)
+                    .Select(copy => copy.Id)
+                    .Take(needed - fromBank)
+                    .ToListAsync(cancellationToken);
+                if (candidates.Count == 0)
+                {
+                    break;
+                }
+
+                fromBank += await database.UserInventoryItems
+                    .Where(copy => candidates.Contains(copy.Id) && copy.UserId == BankUserId && copy.Status == InventoryItemStatus.Owned)
+                    .ExecuteUpdateAsync(
+                        setters => setters
+                            .SetProperty(copy => copy.UserId, session.UserId)
+                            .SetProperty(copy => copy.AcquisitionType, "TableWin")
+                            .SetProperty(copy => copy.AcquiredPriceCents, 0)
+                            .SetProperty(copy => copy.AcquiredAtUtc, nowUtc),
+                        cancellationToken);
             }
 
-            for (var index = fromBank.Count; index < needed; index++)
+            for (var index = fromBank; index < needed; index++)
             {
-                var minted = new UserInventoryItem
+                database.UserInventoryItems.Add(new UserInventoryItem
                 {
                     UserId = session.UserId,
                     ItemId = chip.Id,
@@ -355,11 +403,10 @@ public sealed class ChipTableService(
                     AcquisitionType = "TableWin",
                     AcquiredPriceCents = 0,
                     AcquiredAtUtc = nowUtc
-                };
-                database.UserInventoryItems.Add(minted);
-                paid.Add(minted);
+                });
             }
 
+            paidCount[face] = needed;
             remaining -= (long)needed * face;
         }
 
@@ -391,10 +438,18 @@ public sealed class ChipTableService(
         await database.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
-        var returned = kept.Concat(paid)
+        var returnedCount = kept
             .GroupBy(copy => faceByItem[copy.ItemId])
-            .OrderByDescending(group => group.Key)
-            .Select(group => new ChipCountRequest(group.Key, group.Count()))
+            .ToDictionary(group => group.Key, group => group.Count());
+        foreach (var (face, count) in paidCount)
+        {
+            returnedCount[face] = returnedCount.GetValueOrDefault(face) + count;
+        }
+
+        var returned = returnedCount
+            .Where(entry => entry.Value > 0)
+            .OrderByDescending(entry => entry.Key)
+            .Select(entry => new ChipCountRequest(entry.Key, entry.Value))
             .ToArray();
         logger.LogInformation(
             "Chip session {SessionId} closed ({Reason}): {UserId} left with {Final} of {BuyIn} units.",
@@ -430,6 +485,28 @@ public sealed class ChipTableService(
 
         return count;
     }
+
+    private async Task<ServiceResult<ChipSessionResponse>?> FindByRequestAsync(ChipBuyInRequest request, CancellationToken cancellationToken)
+    {
+        if (request.RequestId is not { } requestId)
+        {
+            return null;
+        }
+
+        var existing = await database.ChipTableSessions.AsNoTracking()
+            .SingleOrDefaultAsync(session => session.RequestId == requestId, cancellationToken);
+        if (existing is null)
+        {
+            return null;
+        }
+
+        return existing.UserId == request.UserId
+            ? ServiceResult<ChipSessionResponse>.Ok(ToResponse(existing))
+            : ServiceResult<ChipSessionResponse>.Fail(ServiceResultStatus.Conflict, "Pedido de entrada repetido com outro jogador.");
+    }
+
+    private static ServiceResult<ChipSessionResponse> AlreadySeated() =>
+        ServiceResult<ChipSessionResponse>.Fail(ServiceResultStatus.Conflict, "Você já está em uma mesa de fichas. Saia dela antes de entrar em outra.");
 
     private async Task<List<GameItem>> LoadChipItemsAsync(Guid gameId, CancellationToken cancellationToken) =>
         await database.GameItems.AsNoTracking()

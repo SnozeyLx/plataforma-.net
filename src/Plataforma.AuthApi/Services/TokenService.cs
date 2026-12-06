@@ -72,11 +72,7 @@ public sealed class TokenService(
         if (storedToken.RevokedAtUtc is not null)
         {
             await transaction.RollbackAsync(cancellationToken);
-            await RevokeFamilyAsync(storedToken.FamilyId, now.UtcDateTime, cancellationToken);
-            logger.LogWarning(
-                "A previously used refresh token was presented for user {UserId}; its token family was revoked.",
-                storedToken.UserId);
-            return null;
+            return await HandleReusedTokenAsync(storedToken, now, cancellationToken);
         }
 
         if (storedToken.ExpiresAtUtc <= now.UtcDateTime)
@@ -103,15 +99,64 @@ public sealed class TokenService(
         }
         catch (DbUpdateConcurrencyException)
         {
-            await transaction.RollbackAsync(cancellationToken);
-            await RevokeFamilyAsync(storedToken.FamilyId, now.UtcDateTime, cancellationToken);
-            logger.LogWarning(
-                "Concurrent refresh token use detected for user {UserId}; its token family was revoked.",
-                storedToken.UserId);
-            return null;
+            // Another request rotated this token at the same moment: decide with its committed state.
+            await transaction.RollbackAsync(CancellationToken.None);
+            dbContext.ChangeTracker.Clear();
+            var current = await dbContext.RefreshTokens
+                .AsNoTracking()
+                .Include(token => token.User)
+                .SingleOrDefaultAsync(token => token.TokenHash == tokenHash, cancellationToken);
+            return current is null ? null : await HandleReusedTokenAsync(current, now, cancellationToken);
         }
 
         return CreateResponse(storedToken.User, replacementRawToken, replacement.ExpiresAtUtc, now);
+    }
+
+    /// <summary>
+    /// A token that is no longer active was presented. Right after a normal rotation this is a parallel request
+    /// of the same client (it gets a sibling pair in the same session); otherwise it is treated as theft.
+    /// </summary>
+    private async Task<AuthTokensResponse?> HandleReusedTokenAsync(
+        RefreshToken presented,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var grace = TimeSpan.FromSeconds(_options.RefreshReuseGraceSeconds);
+        var justRotated = presented.RevokedAtUtc is { } revokedAt
+            && presented.ReplacedByTokenHash is not null
+            && now.UtcDateTime - revokedAt <= grace
+            && presented.ExpiresAtUtc > now.UtcDateTime;
+        if (justRotated && presented.User is not null)
+        {
+            // The session must still be alive: a sign-out or a theft response revokes every token of the family.
+            var sessionActive = await dbContext.RefreshTokens.AsNoTracking().AnyAsync(
+                token => token.FamilyId == presented.FamilyId
+                    && token.RevokedAtUtc == null
+                    && token.ExpiresAtUtc > now.UtcDateTime,
+                cancellationToken);
+            if (sessionActive)
+            {
+                var (siblingRawToken, sibling) = CreateRefreshToken(
+                    presented.UserId,
+                    presented.FamilyId,
+                    now,
+                    presented.ClientPlatform,
+                    presented.DeviceName);
+                dbContext.RefreshTokens.Add(sibling);
+                await dbContext.SaveChangesAsync(cancellationToken);
+                logger.LogInformation(
+                    "Refresh token of user {UserId} presented again {Seconds:0.0}s after rotation; issued a sibling token.",
+                    presented.UserId,
+                    (now.UtcDateTime - presented.RevokedAtUtc!.Value).TotalSeconds);
+                return CreateResponse(presented.User, siblingRawToken, sibling.ExpiresAtUtc, now);
+            }
+        }
+
+        await RevokeFamilyAsync(presented.FamilyId, now.UtcDateTime, cancellationToken);
+        logger.LogWarning(
+            "A previously used refresh token was presented for user {UserId}; its token family was revoked.",
+            presented.UserId);
+        return null;
     }
 
     /// <inheritdoc />

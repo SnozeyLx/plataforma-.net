@@ -74,6 +74,8 @@ public sealed class TwoFactorEndToEndTests
         await connection.DisposeAsync();
     }
 
+    private int usedSteps;
+
     [TestMethod]
     public async Task FullFlow_SetupEnableLoginWithCodeAndRecoveryCode()
     {
@@ -93,7 +95,7 @@ public sealed class TwoFactorEndToEndTests
 
         // A wrong code does not enable; the right one does and returns 10 recovery codes.
         Assert.AreEqual(HttpStatusCode.BadRequest, (await account.PostAsJsonAsync("/api/auth/2fa/enable", new { code = "000000" })).StatusCode);
-        var enable = await account.PostAsJsonAsync("/api/auth/2fa/enable", new { code = Totp(secret) });
+        var enable = await account.PostAsJsonAsync("/api/auth/2fa/enable", new { code = NextCode(secret) });
         Assert.AreEqual(HttpStatusCode.OK, enable.StatusCode);
         var recoveryCodes = (await enable.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("recoveryCodes")
             .EnumerateArray().Select(code => code.GetString()!).ToArray();
@@ -109,7 +111,7 @@ public sealed class TwoFactorEndToEndTests
 
         // Wrong code is refused; the authenticator code returns tokens.
         Assert.AreEqual(HttpStatusCode.Unauthorized, (await SecondStepAsync(challenge, code: "123456")).StatusCode);
-        var secondStep = await SecondStepAsync(challenge, code: Totp(secret));
+        var secondStep = await SecondStepAsync(challenge, code: NextCode(secret));
         Assert.AreEqual(HttpStatusCode.OK, secondStep.StatusCode);
         Assert.IsFalse(string.IsNullOrEmpty((await secondStep.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()));
 
@@ -120,7 +122,7 @@ public sealed class TwoFactorEndToEndTests
         Assert.AreEqual(9, (await account.GetFromJsonAsync<JsonElement>("/api/auth/2fa")).GetProperty("recoveryCodesLeft").GetInt32());
 
         // A forged challenge is refused.
-        Assert.AreEqual(HttpStatusCode.Unauthorized, (await SecondStepAsync("forjado-forjado-forjado", code: Totp(secret))).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await SecondStepAsync("forjado-forjado-forjado", code: NextCode(secret))).StatusCode);
     }
 
     [TestMethod]
@@ -145,7 +147,7 @@ public sealed class TwoFactorEndToEndTests
         }
 
         // The current code passes the 2FA gate and reaches the wallet rules (here: no balance), never the 2FA errors.
-        var passed = await account.PostAsJsonAsync("/api/wallet/withdrawals", Withdrawal(Totp(secret)));
+        var passed = await account.PostAsJsonAsync("/api/wallet/withdrawals", Withdrawal(NextCode(secret)));
         Assert.AreNotEqual(HttpStatusCode.Forbidden, passed.StatusCode);
         var body = await passed.Content.ReadAsStringAsync();
         Assert.IsFalse(body.Contains("twoFactor", StringComparison.Ordinal), body);
@@ -157,9 +159,9 @@ public sealed class TwoFactorEndToEndTests
         var account = Authenticated(await LoginTokensAsync());
         var secret = await EnableAsync(account);
 
-        Assert.AreEqual(HttpStatusCode.BadRequest, (await account.PostAsJsonAsync("/api/auth/2fa/disable", new { currentPassword = "errada-errada-1A!", code = Totp(secret) })).StatusCode);
+        Assert.AreEqual(HttpStatusCode.BadRequest, (await account.PostAsJsonAsync("/api/auth/2fa/disable", new { currentPassword = "errada-errada-1A!", code = NextCode(secret) })).StatusCode);
         Assert.AreEqual(HttpStatusCode.BadRequest, (await account.PostAsJsonAsync("/api/auth/2fa/disable", new { currentPassword = Password, code = "000000" })).StatusCode);
-        Assert.AreEqual(HttpStatusCode.NoContent, (await account.PostAsJsonAsync("/api/auth/2fa/disable", new { currentPassword = Password, code = Totp(secret) })).StatusCode);
+        Assert.AreEqual(HttpStatusCode.NoContent, (await account.PostAsJsonAsync("/api/auth/2fa/disable", new { currentPassword = Password, code = NextCode(secret) })).StatusCode);
 
         Assert.AreEqual(HttpStatusCode.OK, (await LoginAsync()).StatusCode);
     }
@@ -195,7 +197,33 @@ public sealed class TwoFactorEndToEndTests
             Assert.IsTrue((await users.ChangePasswordAsync(user, Password, "Outra-Senha-456!")).Succeeded);
         }
 
-        Assert.AreEqual(HttpStatusCode.Unauthorized, (await SecondStepAsync(challenge, code: Totp(secret))).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await SecondStepAsync(challenge, code: NextCode(secret))).StatusCode);
+    }
+
+    [TestMethod]
+    public async Task SameCode_ConfirmsOnlyOneWithdrawal()
+    {
+        var account = Authenticated(await LoginTokensAsync());
+        var secret = await EnableAsync(account);
+        var code = NextCode(secret);
+        object Withdrawal() => new { amountCents = 5_000, pixKey = Email, pixKeyType = "EMAIL", twoFactorCode = code };
+
+        var first = await account.PostAsJsonAsync("/api/wallet/withdrawals", Withdrawal());
+        var replay = await account.PostAsJsonAsync("/api/wallet/withdrawals", Withdrawal());
+
+        Assert.IsFalse((await first.Content.ReadAsStringAsync()).Contains("twoFactor", StringComparison.Ordinal));
+        Assert.AreEqual(HttpStatusCode.BadRequest, replay.StatusCode);
+        Assert.IsTrue((await replay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("twoFactorCodeAlreadyUsed").GetBoolean());
+    }
+
+    [TestMethod]
+    public async Task SameCode_SignsInOnlyOnce()
+    {
+        var secret = await EnableAsync(Authenticated(await LoginTokensAsync()));
+        var code = NextCode(secret);
+
+        Assert.AreEqual(HttpStatusCode.OK, (await SecondStepAsync(await ChallengeAsync(), code: code)).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await SecondStepAsync(await ChallengeAsync(), code: code)).StatusCode);
     }
 
     private Task<HttpResponseMessage> LoginAsync() =>
@@ -218,11 +246,11 @@ public sealed class TwoFactorEndToEndTests
     private Task<HttpResponseMessage> SecondStepAsync(string challenge, string? code = null, string? recoveryCode = null) =>
         anonymous.PostAsJsonAsync("/api/auth/login/2fa", new { challengeToken = challenge, code, recoveryCode });
 
-    private static async Task<string> EnableAsync(HttpClient account)
+    private async Task<string> EnableAsync(HttpClient account)
     {
         var setup = await account.PostAsync("/api/auth/2fa/setup", null);
         var secret = (await setup.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("sharedKey").GetString()!.Replace(" ", string.Empty);
-        Assert.AreEqual(HttpStatusCode.OK, (await account.PostAsJsonAsync("/api/auth/2fa/enable", new { code = Totp(secret) })).StatusCode);
+        Assert.AreEqual(HttpStatusCode.OK, (await account.PostAsJsonAsync("/api/auth/2fa/enable", new { code = NextCode(secret) })).StatusCode);
         return secret;
     }
 
@@ -233,11 +261,21 @@ public sealed class TwoFactorEndToEndTests
         return client;
     }
 
+    /// <summary>
+    /// A valid code not used yet in this test: codes are single-use, so each call takes another time step that
+    /// Identity still accepts (current, next, previous...).
+    /// </summary>
+    private string NextCode(string base32Secret)
+    {
+        int[] steps = [0, 1, -1, 2, -2];
+        return Totp(base32Secret, steps[usedSteps++ % steps.Length]);
+    }
+
     /// <summary>RFC 6238 TOTP (SHA-1, 30 s, 6 digits), as authenticator apps compute it.</summary>
-    private static string Totp(string base32Secret)
+    private static string Totp(string base32Secret, int stepOffset = 0)
     {
         var key = Base32Decode(base32Secret);
-        var counter = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30;
+        var counter = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30 + stepOffset;
         var counterBytes = BitConverter.GetBytes(counter);
         if (BitConverter.IsLittleEndian)
         {

@@ -103,6 +103,7 @@ public static class TwoFactorEndpoints
         UserManager<ApplicationUser> userManager,
         ITwoFactorChallengeService challenges,
         ITokenService tokenService,
+        AuthenticatorCodeGuard codeGuard,
         CancellationToken cancellationToken)
     {
         if (request is null)
@@ -144,7 +145,7 @@ public static class TwoFactorEndpoints
                 statusCode: StatusCodes.Status401Unauthorized);
         }
 
-        if (!await VerifySecondFactorAsync(userManager, user, request.Code, request.RecoveryCode))
+        if (!await VerifySecondFactorAsync(userManager, codeGuard, user, request.Code, request.RecoveryCode))
         {
             // Counts toward the same lockout as wrong passwords (5 attempts, 15 minutes).
             await userManager.AccessFailedAsync(user);
@@ -225,7 +226,8 @@ public static class TwoFactorEndpoints
     private static async Task<IResult> EnableAsync(
         TwoFactorCodeRequest? request,
         ClaimsPrincipal principal,
-        UserManager<ApplicationUser> userManager)
+        UserManager<ApplicationUser> userManager,
+        AuthenticatorCodeGuard codeGuard)
     {
         var user = await FindUserAsync(principal, userManager);
         if (user is null)
@@ -252,7 +254,7 @@ public static class TwoFactorEndpoints
                 statusCode: StatusCodes.Status400BadRequest);
         }
 
-        if (!await VerifyAuthenticatorCodeAsync(userManager, user, request.Code))
+        if (await codeGuard.VerifyAndConsumeAsync(user, request.Code) != AuthenticatorCodeCheck.Valid)
         {
             return InvalidCode();
         }
@@ -265,7 +267,8 @@ public static class TwoFactorEndpoints
     private static async Task<IResult> RegenerateRecoveryCodesAsync(
         TwoFactorCodeRequest? request,
         ClaimsPrincipal principal,
-        UserManager<ApplicationUser> userManager)
+        UserManager<ApplicationUser> userManager,
+        AuthenticatorCodeGuard codeGuard)
     {
         var user = await FindUserAsync(principal, userManager);
         if (user is null)
@@ -282,7 +285,7 @@ public static class TwoFactorEndpoints
 
         if (request is null
             || EndpointRequestValidation.Validate(request) is { Count: > 0 }
-            || !await VerifyAuthenticatorCodeAsync(userManager, user, request.Code))
+            || await codeGuard.VerifyAndConsumeAsync(user, request.Code) != AuthenticatorCodeCheck.Valid)
         {
             return InvalidCode();
         }
@@ -294,7 +297,8 @@ public static class TwoFactorEndpoints
     private static async Task<IResult> DisableAsync(
         TwoFactorDisableRequest? request,
         ClaimsPrincipal principal,
-        UserManager<ApplicationUser> userManager)
+        UserManager<ApplicationUser> userManager,
+        AuthenticatorCodeGuard codeGuard)
     {
         var user = await FindUserAsync(principal, userManager);
         if (user is null)
@@ -319,7 +323,7 @@ public static class TwoFactorEndpoints
                 statusCode: StatusCodes.Status400BadRequest);
         }
 
-        if (!await VerifySecondFactorAsync(userManager, user, request.Code, request.RecoveryCode))
+        if (!await VerifySecondFactorAsync(userManager, codeGuard, user, request.Code, request.RecoveryCode))
         {
             return InvalidCode();
         }
@@ -332,13 +336,14 @@ public static class TwoFactorEndpoints
 
     private static async Task<bool> VerifySecondFactorAsync(
         UserManager<ApplicationUser> userManager,
+        AuthenticatorCodeGuard codeGuard,
         ApplicationUser user,
         string? code,
         string? recoveryCode)
     {
         if (!string.IsNullOrWhiteSpace(code))
         {
-            return await VerifyAuthenticatorCodeAsync(userManager, user, code);
+            return await codeGuard.VerifyAndConsumeAsync(user, code) == AuthenticatorCodeCheck.Valid;
         }
 
         if (!string.IsNullOrWhiteSpace(recoveryCode))
@@ -348,18 +353,6 @@ public static class TwoFactorEndpoints
         }
 
         return false;
-    }
-
-    /// <summary>Checks a 6-digit authenticator code (spaces and dashes tolerated). Also used to confirm withdrawals.</summary>
-    internal static Task<bool> VerifyAuthenticatorCodeAsync(
-        UserManager<ApplicationUser> userManager,
-        ApplicationUser user,
-        string code)
-    {
-        var normalized = code.Replace(" ", string.Empty, StringComparison.Ordinal).Replace("-", string.Empty, StringComparison.Ordinal);
-        return normalized.Length == 6 && normalized.All(char.IsAsciiDigit)
-            ? userManager.VerifyTwoFactorTokenAsync(user, userManager.Options.Tokens.AuthenticatorTokenProvider, normalized)
-            : Task.FromResult(false);
     }
 
     private static async Task<ApplicationUser?> FindUserAsync(ClaimsPrincipal principal, UserManager<ApplicationUser> userManager)

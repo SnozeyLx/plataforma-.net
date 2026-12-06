@@ -85,6 +85,11 @@ public sealed class FriendChatHub(
                     : "This conversation is not available.");
         }
 
+        if (result.IsRepeat)
+        {
+            return; // already delivered when it was first sent
+        }
+
         await Clients.Group(GetConversationGroup(userId, friendUserId))
             .SendAsync("MessageReceived", result.Message, Context.ConnectionAborted);
 

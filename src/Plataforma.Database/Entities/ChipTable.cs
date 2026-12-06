@@ -50,6 +50,18 @@ public sealed class ChipTableSession
 
     /// <summary>Gets or sets when the session closed, in UTC.</summary>
     public DateTime? ClosedAtUtc { get; set; }
+
+    /// <summary>
+    /// Gets or sets the player while the session is open, and <c>null</c> once closed. Its unique index lets the
+    /// database itself refuse a second open table for the same player, even when two buy-ins race.
+    /// </summary>
+    public Guid? OpenUserId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the game server's identifier of the buy-in request. Unique: a retried buy-in (after a timeout)
+    /// returns the session it already created instead of locking the chips twice.
+    /// </summary>
+    public Guid? RequestId { get; set; }
 }
 
 /// <summary>

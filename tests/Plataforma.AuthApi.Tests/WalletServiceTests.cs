@@ -273,6 +273,19 @@ public sealed class WalletServiceTests
     }
 
     [TestMethod]
+    public async Task ParallelWithdrawals_CannotExceedTheDailyLimit()
+    {
+        TestDatabase.RequireMySqlForConcurrency();
+        fixture.Rules.DailyWithdrawalLimitCents = 5000;
+        await fixture.Database.FundAsync(userId, 20_000, fixture.NowUtc);
+
+        var results = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => Task.Run(() => RequestWithdrawalAsync(2000))));
+
+        Assert.AreEqual(2, results.Count(result => result.Status is ServiceResultStatus.Created or ServiceResultStatus.Ok));
+        Assert.AreEqual(16_000, await fixture.Database.BalanceAsync(userId));
+    }
+
+    [TestMethod]
     public async Task Withdrawal_AboveDailyLimit_IsRejected()
     {
         fixture.Rules.DailyWithdrawalLimitCents = 5000;
@@ -303,6 +316,39 @@ public sealed class WalletServiceTests
         Assert.IsTrue(payment.AutoApprove);
         Assert.AreEqual("Completed", confirmed.Detail);
         Assert.AreEqual(7000, await fixture.Database.BalanceAsync(userId));
+    }
+
+    [TestMethod]
+    public async Task PayoutStuckBeforeReachingWoovi_GoesToReviewWithoutRefund()
+    {
+        fixture.Rules.PayoutMode = WalletOptions.WooviPayoutMode;
+        await fixture.Database.FundAsync(userId, 10_000, fixture.NowUtc);
+        var admin = await fixture.Database.AddUserAsync("admin");
+        var sent = (await RequestWithdrawalAsync(3000)).Value!;
+        await fixture.WithWalletAsync(wallet => wallet.ApproveWithdrawalAsync(sent.WithdrawalId, admin, null, default));
+        // Simulates a crash between the status change and the Woovi call.
+        var stuck = (await RequestWithdrawalAsync(2000)).Value!;
+        await using (var context = fixture.Database.CreateContext())
+        {
+            await context.WalletWithdrawals
+                .Where(entry => entry.Id == stuck.WithdrawalId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(entry => entry.Status, WalletWithdrawalStatus.Processing));
+        }
+
+        var tooEarly = await fixture.WithWalletAsync(wallet => wallet.FlagStalledPayoutsAsync(default));
+        fixture.Clock.Advance(WalletService.StalledPayoutAfter + TimeSpan.FromMinutes(1));
+        var flagged = await fixture.WithWalletAsync(wallet => wallet.FlagStalledPayoutsAsync(default));
+
+        Assert.AreEqual(0, tooEarly);
+        Assert.AreEqual(1, flagged);
+        await using var check = fixture.Database.CreateContext();
+        var rows = await check.WalletWithdrawals.AsNoTracking().ToDictionaryAsync(entry => entry.Id);
+        Assert.AreEqual(WalletWithdrawalStatus.Processing, rows[sent.WithdrawalId].Status);
+        Assert.IsNotNull(rows[sent.WithdrawalId].PayoutRequestedAtUtc);
+        Assert.AreEqual(WalletWithdrawalStatus.RequiresReview, rows[stuck.WithdrawalId].Status);
+        Assert.AreEqual(5000, await fixture.Database.BalanceAsync(userId)); // never refunded automatically
+        var summary = await fixture.WithWalletAsync(wallet => wallet.GetSummaryAsync(userId, default));
+        Assert.AreEqual(5000, summary.PendingWithdrawalCents); // one in Processing, one in review
     }
 
     [TestMethod]

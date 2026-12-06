@@ -4,15 +4,14 @@ import {
   accessTokenCookie,
   clearAuthCookies,
   forwardClientIpHeaders,
-  isAuthTokensResponse,
   isSameOriginMutation,
-  readJson,
   refreshTokenCookie,
-  requestAuthApi,
   requestPlatformApi,
   setAuthCookies,
   upstreamUnavailable,
+  type AuthTokensResponse,
 } from "@/lib/auth-api";
+import { refreshSessionTokens } from "@/lib/session-refresh";
 
 interface RouteContext {
   params: Promise<{ path: string[] }>;
@@ -167,26 +166,9 @@ async function sendRequest(
   });
 }
 
-async function refreshSession(
-  refreshToken: string,
-): Promise<{
-  tokenType: string;
-  accessToken: string;
-  accessTokenExpiresAtUtc: string;
-  refreshToken: string;
-  refreshTokenExpiresAtUtc: string;
-} | null> {
-  const response = await requestAuthApi("/refresh", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refreshToken }),
-  });
-  if (!response?.ok) {
-    return null;
-  }
-
-  const payload = await readJson(response);
-  return isAuthTokensResponse(payload) ? payload : null;
+async function refreshSession(refreshToken: string): Promise<AuthTokensResponse | null> {
+  const refreshed = await refreshSessionTokens(refreshToken);
+  return refreshed.kind === "ok" ? refreshed.tokens : null;
 }
 
 async function forwardResponse(upstream: Response): Promise<NextResponse> {

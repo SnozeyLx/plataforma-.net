@@ -13,6 +13,8 @@ public sealed class StoreCatalogService(
     IOptions<GameDeliveryOptions> configuredDeliveryOptions,
     TimeProvider timeProvider) : IStoreCatalogService
 {
+    private const int MaxCheckoutGames = 20;
+
     private readonly GameDeliveryOptions _deliveryOptions = configuredDeliveryOptions.Value;
 
     public async Task<IReadOnlyList<StoreGameCardResponse>> GetGamesAsync(
@@ -655,17 +657,25 @@ public sealed class StoreCatalogService(
                 cancellationToken);
     }
 
-    public async Task<StoreCheckoutOutcome> CheckoutGamesAsync(
+    public Task<StoreCheckoutOutcome> CheckoutGamesAsync(
         Guid userId,
         IReadOnlyList<string> gameSlugs,
         string? paymentMethod,
+        CancellationToken cancellationToken) =>
+        CheckoutGamesAsync(userId, gameSlugs, paymentMethod, MaxCheckoutGames, cancellationToken);
+
+    private async Task<StoreCheckoutOutcome> CheckoutGamesAsync(
+        Guid userId,
+        IReadOnlyList<string> gameSlugs,
+        string? paymentMethod,
+        int grantRaceRetries,
         CancellationToken cancellationToken)
     {
         var normalizedSlugs = gameSlugs
             .Where(slug => !string.IsNullOrWhiteSpace(slug))
             .Select(slug => slug.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Take(20)
+            .Take(MaxCheckoutGames)
             .ToArray();
 
         if (normalizedSlugs.Length == 0)
@@ -764,15 +774,29 @@ public sealed class StoreCatalogService(
                 .Where(entry => entry.UserId == userId && newlyGrantedGameIds.Contains(entry.GameId))
                 .ExecuteDeleteAsync(cancellationToken);
 
-            await PlatformAchievementTracker.TryIncrementAsync(
-                dbContext,
-                userId,
-                "ONFIRE_COLLECTOR",
-                newlyGranted,
-                nowUtc,
-                cancellationToken);
+            try
+            {
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException) when (grantRaceRetries > 0)
+            {
+                // A parallel checkout (double click, second tab) granted some of these games first.
+                // Run again: owned games are skipped and only the rest is granted. Each lost race means one more
+                // game is owned, so this ends within the number of games in the order.
+                dbContext.ChangeTracker.Clear();
+                return await CheckoutGamesAsync(userId, gameSlugs, paymentMethod, grantRaceRetries - 1, cancellationToken);
+            }
 
-            await dbContext.SaveChangesAsync(cancellationToken);
+            if (newlyGranted > 0)
+            {
+                await PlatformAchievementTracker.TryIncrementAsync(
+                    dbContext,
+                    userId,
+                    "ONFIRE_COLLECTOR",
+                    newlyGranted,
+                    nowUtc,
+                    cancellationToken);
+            }
         }
 
         var acquiredSlugs = games.Select(game => game.Slug).ToArray();

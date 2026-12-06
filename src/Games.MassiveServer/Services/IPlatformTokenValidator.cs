@@ -20,9 +20,11 @@ public interface IPlatformTokenValidator
         Task.FromResult<long?>(null);
 
     /// <summary>Applies a signed delta to the player's persistent Poker Party coin balance.</summary>
+    /// <remarks>Returns <c>null</c> when the platform refuses it; throws on network errors or 5xx (worth retrying).</remarks>
     Task<long?> ApplyPokerWalletDeltaAsync(
         Guid userId,
         long delta,
+        Guid settlementId,
         CancellationToken cancellationToken) =>
         Task.FromResult<long?>(null);
 

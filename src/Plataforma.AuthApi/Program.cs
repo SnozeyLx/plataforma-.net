@@ -173,6 +173,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IPlayerPresenceTracker, PlayerPresenceTracker>();
 builder.Services.AddScoped<ITokenService, TokenService>();
 builder.Services.AddSingleton<ITwoFactorChallengeService, TwoFactorChallengeService>();
+builder.Services.AddScoped<AuthenticatorCodeGuard>();
 builder.Services.AddScoped<PokerWalletService>();
 builder.Services.AddScoped<IFriendService, FriendService>();
 builder.Services.AddScoped<IFriendChatService, FriendChatService>();

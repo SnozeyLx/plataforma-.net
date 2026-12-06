@@ -169,4 +169,32 @@ public sealed class StudioDashboardServiceTests
         var lastOwner = await WithServiceAsync(s => s.RemoveMemberAsync(owner, false, "vertex-lab", owner, default));
         Assert.AreEqual(ServiceResultStatus.Conflict, lastOwner.Status);
     }
+
+    [TestMethod]
+    public async Task StorePage_MembersSaveTrimmedContent_OutsidersAreBlocked()
+    {
+        var request = new StorePageContent(
+            Badge: "  Escolha da produtora ",
+            Headline: "Blefe, aposte e comemore.",
+            Modes: [new StorePageModeContent("🃏", "Poker com amigos", "Mesas privadas."), new StorePageModeContent(null, "  ", null)],
+            Highlights: ["Linha 1", "   "],
+            Tags: ["Cartas", "cartas", "Social"]);
+
+        var saved = await WithServiceAsync(s => s.UpdateStorePageAsync(owner, false, "poker-party", request, default));
+        Assert.AreEqual(ServiceResultStatus.Ok, saved.Status);
+        Assert.AreEqual("Escolha da produtora", saved.Value!.Badge);
+        Assert.HasCount(1, saved.Value.Modes!);
+        Assert.HasCount(1, saved.Value.Highlights!);
+        CollectionAssert.AreEqual(new[] { "Cartas", "Social" }, saved.Value.Tags!.ToArray());
+
+        var loaded = await WithServiceAsync(s => s.GetStorePageAsync(owner, false, "poker-party", default));
+        Assert.AreEqual("Blefe, aposte e comemore.", loaded.Value!.Headline);
+
+        var blocked = await WithServiceAsync(s => s.UpdateStorePageAsync(outsider, false, "poker-party", request, default));
+        Assert.AreEqual(ServiceResultStatus.Forbidden, blocked.Status);
+
+        var badUrl = await WithServiceAsync(s => s.UpdateStorePageAsync(
+            owner, false, "poker-party", new StorePageContent(MediaUrl: "http://inseguro.example/x.gif"), default));
+        Assert.AreEqual(ServiceResultStatus.ValidationFailed, badUrl.Status);
+    }
 }

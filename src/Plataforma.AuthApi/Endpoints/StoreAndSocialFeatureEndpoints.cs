@@ -39,7 +39,7 @@ public static class StoreAndSocialFeatureEndpoints
 
         storeGroup.MapGet("/games/{slug}/reviews", GetReviewsAsync)
             .WithName("GetGameReviews")
-            .WithSummary("Review summary, the viewer's own review and a page of reviews (filter: all|positive|negative)")
+            .WithSummary("Review summaries (overall, last 30 days, per platform), the viewer's review and a page of reviews (filter: all|positive|negative; sort: helpful|recent; platform: all|webgl|windows)")
             .AllowAnonymous()
             .Produces<GameReviewPageResponse>()
             .Produces(StatusCodes.Status404NotFound);
@@ -52,6 +52,15 @@ public static class StoreAndSocialFeatureEndpoints
             .Produces<GameReviewResponse>()
             .Produces(StatusCodes.Status403Forbidden)
             .Produces(StatusCodes.Status400BadRequest);
+
+        storeGroup.MapPut("/games/{slug}/reviews/{reviewId:guid}/vote", VoteReviewAsync)
+            .WithName("VoteGameReview")
+            .WithSummary("React to another player's review: helpful yes/no (or null to clear) and funny")
+            .RequireAuthorization()
+            .Accepts<VoteGameReviewRequest>("application/json")
+            .Produces<GameReviewResponse>()
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound);
 
         storeGroup.MapDelete("/games/{slug}/reviews", DeleteReviewAsync)
             .WithName("DeleteGameReview")
@@ -229,9 +238,29 @@ public static class StoreAndSocialFeatureEndpoints
         string? filter = null,
         string? cursor = null,
         int limit = 10,
+        string? sort = null,
+        string? platform = null,
         CancellationToken cancellationToken = default) =>
         WalletEndpointHelpers.ToHttpResult(
-            await community.GetReviewsAsync(TryGetUserId(principal), slug, filter, cursor, limit, cancellationToken));
+            await community.GetReviewsAsync(TryGetUserId(principal), slug, filter, cursor, limit, cancellationToken, sort, platform));
+
+    private static async Task<IResult> VoteReviewAsync(
+        string slug,
+        Guid reviewId,
+        VoteGameReviewRequest? request,
+        ClaimsPrincipal principal,
+        IGameCommunityService community,
+        CancellationToken cancellationToken)
+    {
+        var userId = TryGetUserId(principal);
+        if (!userId.HasValue)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        return WalletEndpointHelpers.ToHttpResult(await community.VoteReviewAsync(
+            userId.Value, slug, reviewId, request ?? new VoteGameReviewRequest(null, false), cancellationToken));
+    }
 
     private static async Task<IResult> UpsertReviewAsync(
         string slug,

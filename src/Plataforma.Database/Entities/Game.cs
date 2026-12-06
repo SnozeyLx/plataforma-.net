@@ -137,6 +137,12 @@ public sealed class Game
     public string? ChangelogJson { get; set; }
 
     /// <summary>
+    /// Gets or sets the editorial store page as JSON: headline, media banner, game modes, highlights, tags and
+    /// info (age rating, languages, players, download sizes). Shown on the game page ("Sobre o jogo").
+    /// </summary>
+    public string? StorePageJson { get; set; }
+
+    /// <summary>
     /// Gets or sets whether the title appears in featured store slots.
     /// </summary>
     public bool IsFeatured { get; set; }

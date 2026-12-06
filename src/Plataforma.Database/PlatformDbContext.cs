@@ -89,6 +89,11 @@ public sealed class PlatformDbContext(
     public DbSet<GameReview> GameReviews => Set<GameReview>();
 
     /// <summary>
+    /// Gets players' helpful / not helpful / funny reactions to reviews.
+    /// </summary>
+    public DbSet<GameReviewVote> GameReviewVotes => Set<GameReviewVote>();
+
+    /// <summary>
     /// Gets public comments on game store pages.
     /// </summary>
     public DbSet<GameComment> GameComments => Set<GameComment>();
@@ -299,6 +304,8 @@ public sealed class PlatformDbContext(
                 .HasMaxLength(32);
             entity.Property(game => game.ChangelogJson)
                 .HasColumnType("json");
+            entity.Property(game => game.StorePageJson)
+                .HasColumnType("json");
             entity.Property(game => game.Status)
                 .HasConversion<string>()
                 .HasMaxLength(16)
@@ -376,6 +383,19 @@ public sealed class PlatformDbContext(
                 .HasForeignKey(change => change.ChangedByUserId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(change => new { change.GameId, change.ChangedAtUtc });
+        });
+
+        builder.Entity<GameReviewVote>(entity =>
+        {
+            entity.HasKey(vote => new { vote.ReviewId, vote.UserId });
+            entity.HasOne<GameReview>()
+                .WithMany()
+                .HasForeignKey(vote => vote.ReviewId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(vote => vote.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         builder.Entity<GameReview>(entity =>

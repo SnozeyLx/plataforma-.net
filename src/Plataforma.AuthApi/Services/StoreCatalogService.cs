@@ -199,7 +199,8 @@ public sealed class StoreCatalogService(
             isFavorite,
             webGlAvailable,
             windowsAvailable,
-            studio);
+            studio,
+            game.StorePageJson);
     }
 
     public async Task<StudioDetailResponse?> GetStudioDetailAsync(

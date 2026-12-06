@@ -58,3 +58,24 @@ public sealed record PublishGameUpdateRequest(string? Version, IReadOnlyList<str
 public sealed record PublishGameUpdateResponse(string Version, string ChangelogJson, int NotifiedPlayers);
 
 public sealed record AddStudioMemberRequest(string? PlayerName, string? Role);
+
+/// <summary>One "Modos de jogo" card on the store page.</summary>
+public sealed record StorePageModeContent(string? Icon, string? Title, string? Text);
+
+/// <summary>
+/// Editorial content of the public game page (stored as JSON on the game). Every field is optional:
+/// the portal falls back to defaults until the studio fills it in.
+/// </summary>
+public sealed record StorePageContent(
+    string? Badge = null,
+    string? Headline = null,
+    string? MediaLabel = null,
+    string? MediaUrl = null,
+    IReadOnlyList<StorePageModeContent>? Modes = null,
+    IReadOnlyList<string>? Highlights = null,
+    IReadOnlyList<string>? Tags = null,
+    string? AgeRating = null,
+    string? Languages = null,
+    string? Players = null,
+    string? DownloadSizeWeb = null,
+    string? DownloadSizePc = null);

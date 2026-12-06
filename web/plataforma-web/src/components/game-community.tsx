@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { usePlatform } from "@/components/platform-provider";
 import { apiFetch, resolveAvatarPath } from "@/lib/platform-api";
 import type {
@@ -9,6 +9,8 @@ import type {
   GameCommentPage,
   GameReview,
   GameReviewPage,
+  GameReviewPlatform,
+  GameReviewSort,
   GameReviewSummary,
 } from "@/lib/platform-types";
 
@@ -17,6 +19,7 @@ type ReviewFilter = "all" | "positive" | "negative";
 const REVIEW_MIN = 10;
 const REVIEW_MAX = 4000;
 const COMMENT_MAX = 1000;
+const PAGE_SIZE = 10;
 
 export function formatRelativeTime(value: string): string {
   const diffSeconds = Math.round((new Date(value).getTime() - Date.now()) / 1000);
@@ -43,70 +46,197 @@ export function formatPlaytime(seconds: number): string {
   return `${hours < 10 ? hours.toFixed(1).replace(".", ",") : Math.round(hours)} h`;
 }
 
-/** Color of the Steam-like label: blue/green for positive, amber for mixed, red for negative. */
-export function summaryTone(summary: GameReviewSummary | null): string {
+function formatShortDate(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleDateString("pt-BR", { day: "numeric", month: "short" }).replace(".", "");
+}
+
+/** Color of the Steam-like label: green for positive, amber for mixed, red for negative. */
+export function summaryTone(summary: GameReviewSummary | null | undefined): string {
   if (!summary || summary.totalReviews === 0) return "text-slate-400";
-  if (summary.positivePercent >= 70) return "text-sky-300";
+  if (summary.positivePercent >= 70) return "text-emerald-400";
   if (summary.positivePercent >= 40) return "text-amber-300";
   return "text-rose-300";
 }
 
-function Avatar({ iconId }: { iconId: number }) {
+function summaryBar(summary: GameReviewSummary | null | undefined): string {
+  if (!summary || summary.totalReviews === 0) return "bg-slate-600";
+  if (summary.positivePercent >= 70) return "bg-emerald-400";
+  if (summary.positivePercent >= 40) return "bg-amber-300";
+  return "bg-rose-400";
+}
+
+function Avatar({ iconId, size = 36 }: { iconId: number; size?: number }) {
   return (
     <Image
       src={resolveAvatarPath(iconId)}
       alt=""
-      width={36}
-      height={36}
-      className="h-9 w-9 shrink-0 rounded-lg"
+      width={size}
+      height={size}
+      style={{ width: size, height: size }}
+      className="shrink-0 rounded-full"
     />
   );
 }
 
-function ReviewCard({ review }: { review: GameReview }) {
+function platformLabel(playedOn: string | null | undefined): string | null {
+  if (playedOn === "webgl") return "Jogou no navegador";
+  if (playedOn === "windows") return "Jogou no PC";
+  return null;
+}
+
+function SummaryBlock({
+  eyebrow,
+  summary,
+}: {
+  eyebrow: string;
+  summary: GameReviewSummary | null | undefined;
+}) {
+  const total = summary?.totalReviews ?? 0;
+  return (
+    <div className="min-w-0 space-y-2">
+      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{eyebrow}</span>
+      <div className="flex items-baseline gap-2">
+        <b className={`font-heading text-lg font-bold ${summaryTone(summary)}`}>
+          {summary?.label ?? "Sem avaliações"}
+        </b>
+        {total > 0 && <span className="font-mono-num text-[11px] text-slate-500">({total})</span>}
+      </div>
+      <div className="h-1.5 overflow-hidden rounded-full bg-slate-800" aria-hidden>
+        <div className={`h-full ${summaryBar(summary)}`} style={{ width: `${total > 0 ? summary!.positivePercent : 0}%` }} />
+      </div>
+      <p className="text-[11px] text-slate-500">
+        {total > 0
+          ? `${summary!.positivePercent}% de ${total} ${total === 1 ? "avaliação é positiva" : "avaliações são positivas"}`
+          : "Ainda não há avaliações neste período."}
+      </p>
+    </div>
+  );
+}
+
+function ReviewCard({
+  review,
+  onVote,
+  canVote,
+}: {
+  review: GameReview;
+  onVote?: (review: GameReview, helpful: boolean | null, funny: boolean) => void;
+  canVote: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
   const long = review.body.length > 420;
+  const played = platformLabel(review.playedOn);
+  const helpful = review.helpfulCount ?? 0;
+  const funny = review.funnyCount ?? 0;
+  const voteDisabled = !canVote || review.isOwn || !onVote;
+  const pill = (active: boolean) =>
+    `rounded-md border px-2.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
+      active ? "border-sky-400/60 bg-sky-400/15 text-sky-200" : "border-slate-700 bg-[#162033] text-slate-300 hover:border-slate-500"
+    }`;
+
   return (
-    <article className="rounded-xl border border-slate-800 bg-[#162033] p-4">
-      <div className="flex items-start gap-3">
-        <Avatar iconId={review.profileIconId} />
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <b className="truncate text-sm text-white">{review.playerName}</b>
-            <span className="text-[11px] text-slate-500">
-              {formatRelativeTime(review.updatedAtUtc)}
-              {review.updatedAtUtc !== review.createdAtUtc ? " · editada" : ""}
-            </span>
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
-            <span
-              className={`rounded-md px-2 py-0.5 font-extrabold ${
-                review.isRecommended ? "bg-sky-400/15 text-sky-300" : "bg-rose-400/15 text-rose-300"
-              }`}
-            >
-              {review.isRecommended ? "👍 Recomenda" : "👎 Não recomenda"}
-            </span>
-            <span className="text-slate-400">{formatPlaytime(review.playtimeSeconds)} registradas</span>
-          </div>
-        </div>
-      </div>
-      <p
-        className={`mt-3 whitespace-pre-line text-sm leading-relaxed text-slate-300 ${
-          long && !expanded ? "line-clamp-6" : ""
+    <article className="overflow-hidden rounded-xl border border-slate-800 bg-[#111827]">
+      <header
+        className={`flex items-center gap-3 px-4 py-3 ${
+          review.isRecommended ? "bg-emerald-500/[0.06]" : "bg-rose-500/[0.07]"
         }`}
       >
-        {review.body}
-      </p>
-      {long && (
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="mt-1.5 text-xs font-bold text-sky-400 hover:underline"
+        <Avatar iconId={review.profileIconId} />
+        <div className="min-w-0 flex-1">
+          <b className="block truncate text-sm text-white">{review.playerName}</b>
+          <span className="text-[11px] text-slate-500">
+            {formatPlaytime(review.playtimeSeconds)} registradas
+            {review.authorReviewCount ? ` · ${review.authorReviewCount} ${review.authorReviewCount === 1 ? "avaliação" : "avaliações"}` : ""}
+          </span>
+        </div>
+        <span
+          className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-bold ${
+            review.isRecommended ? "bg-emerald-500/15 text-emerald-300" : "bg-rose-500/15 text-rose-300"
+          }`}
         >
-          {expanded ? "Mostrar menos" : "Ler mais"}
-        </button>
-      )}
+          {review.isRecommended ? "👍 Recomendado" : "👎 Não recomendado"}
+        </span>
+      </header>
+
+      <div className="space-y-2 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+          <span>
+            Publicada em {formatShortDate(review.createdAtUtc)}
+            {review.updatedAtUtc !== review.createdAtUtc ? " · editada" : ""}
+          </span>
+          {played && (
+            <span className="rounded-full border border-sky-400/40 px-2 py-0.5 font-semibold text-sky-300">{played}</span>
+          )}
+        </div>
+        <p
+          className={`whitespace-pre-line break-words text-sm leading-relaxed text-slate-300 ${
+            long && !expanded ? "line-clamp-6" : ""
+          }`}
+        >
+          {review.body}
+        </p>
+        {long && (
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="text-xs font-bold text-sky-400 hover:underline"
+          >
+            {expanded ? "Mostrar menos" : "Ler mais"}
+          </button>
+        )}
+      </div>
+
+      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 px-4 py-2.5">
+        <div className="flex items-center gap-1.5">
+          <span className="mr-1 text-[11px] text-slate-500">Útil?</span>
+          <button
+            type="button"
+            disabled={voteDisabled}
+            aria-pressed={review.viewerHelpful === true}
+            onClick={() => onVote?.(review, review.viewerHelpful === true ? null : true, review.viewerFunny ?? false)}
+            className={pill(review.viewerHelpful === true)}
+          >
+            👍 Sim
+          </button>
+          <button
+            type="button"
+            disabled={voteDisabled}
+            aria-pressed={review.viewerHelpful === false}
+            onClick={() => onVote?.(review, review.viewerHelpful === false ? null : false, review.viewerFunny ?? false)}
+            className={pill(review.viewerHelpful === false)}
+          >
+            👎 Não
+          </button>
+          <button
+            type="button"
+            disabled={voteDisabled}
+            aria-pressed={review.viewerFunny === true}
+            onClick={() => onVote?.(review, review.viewerHelpful ?? null, !(review.viewerFunny ?? false))}
+            className={pill(review.viewerFunny === true)}
+          >
+            😄 Engraçada
+          </button>
+        </div>
+        <span className="text-[11px] text-slate-500">
+          {helpful > 0 ? `${helpful} ${helpful === 1 ? "pessoa achou" : "pessoas acharam"} útil` : "Ninguém votou ainda"}
+          {funny > 0 ? ` · ${funny} engraçada` : ""}
+        </span>
+      </footer>
     </article>
+  );
+}
+
+function CompactReview({ review }: { review: GameReview }) {
+  return (
+    <li className="flex gap-3 rounded-xl border border-slate-800 bg-[#111827] p-3">
+      <span aria-hidden className="text-base">{review.isRecommended ? "👍" : "👎"}</span>
+      <div className="min-w-0">
+        <b className="block truncate text-sm text-white">{review.playerName}</b>
+        <p className="line-clamp-2 text-[11px] text-slate-400">{review.body}</p>
+      </div>
+    </li>
   );
 }
 
@@ -119,14 +249,24 @@ export function GameReviewsSection({
 }) {
   const { user, pushToast } = usePlatform();
   const [filter, setFilter] = useState<ReviewFilter>("all");
+  const [sort, setSort] = useState<GameReviewSort>("helpful");
+  const [platform, setPlatform] = useState<GameReviewPlatform>("all");
   const [page, setPage] = useState<GameReviewPage | null>(null);
   const [items, setItems] = useState<GameReview[]>([]);
+  const [recent, setRecent] = useState<GameReview[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [editing, setEditing] = useState(false);
   const [draftRecommended, setDraftRecommended] = useState<boolean | null>(null);
   const [draftBody, setDraftBody] = useState("");
   const [saving, setSaving] = useState(false);
+
+  const query = useCallback(
+    (cursor?: string) =>
+      `/api/platform/store/games/${encodeURIComponent(slug)}/reviews?filter=${filter}&sort=${sort}&platform=${platform}&limit=${PAGE_SIZE}` +
+      (cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""),
+    [filter, platform, slug, sort],
+  );
 
   const applyPage = useCallback(
     (next: GameReviewPage) => {
@@ -140,9 +280,7 @@ export function GameReviewsSection({
 
   useEffect(() => {
     let active = true;
-    void apiFetch<GameReviewPage>(
-      `/api/platform/store/games/${encodeURIComponent(slug)}/reviews?filter=${filter}&limit=10`,
-    )
+    void apiFetch<GameReviewPage>(query())
       .then((next) => {
         if (active) applyPage(next);
       })
@@ -152,24 +290,39 @@ export function GameReviewsSection({
     return () => {
       active = false;
     };
-  }, [applyPage, filter, slug, user?.userId]);
+  }, [applyPage, query, user?.userId]);
+
+  // Coluna "Recentes": sempre as 4 últimas, independente dos filtros.
+  useEffect(() => {
+    let active = true;
+    void apiFetch<GameReviewPage>(
+      `/api/platform/store/games/${encodeURIComponent(slug)}/reviews?sort=recent&limit=4`,
+    )
+      .then((next) => {
+        if (active) setRecent(next.items);
+      })
+      .catch(() => {
+        // A coluna fica vazia sem os dados.
+      });
+    return () => {
+      active = false;
+    };
+  }, [slug, page?.summary.totalReviews]);
 
   async function reload() {
-    const next = await apiFetch<GameReviewPage>(
-      `/api/platform/store/games/${encodeURIComponent(slug)}/reviews?filter=${filter}&limit=10`,
-    );
-    applyPage(next);
+    applyPage(await apiFetch<GameReviewPage>(query()));
   }
 
   async function loadMore() {
     if (!page?.nextCursor) return;
     setLoadingMore(true);
     try {
-      const next = await apiFetch<GameReviewPage>(
-        `/api/platform/store/games/${encodeURIComponent(slug)}/reviews?filter=${filter}&limit=10&cursor=${encodeURIComponent(page.nextCursor)}`,
-      );
+      const next = await apiFetch<GameReviewPage>(query(page.nextCursor));
       setPage(next);
-      setItems((cur) => [...cur, ...next.items]);
+      setItems((cur) => {
+        const seen = new Set(cur.map((r) => r.reviewId));
+        return [...cur, ...next.items.filter((r) => !seen.has(r.reviewId))];
+      });
     } catch (err) {
       pushToast({
         title: "Não foi possível carregar mais avaliações",
@@ -181,7 +334,31 @@ export function GameReviewsSection({
     }
   }
 
+  async function vote(review: GameReview, helpful: boolean | null, funny: boolean) {
+    try {
+      const updated = await apiFetch<GameReview>(
+        `/api/platform/store/games/${encodeURIComponent(slug)}/reviews/${review.reviewId}/vote`,
+        { method: "PUT", body: JSON.stringify({ helpful, funny }) },
+      );
+      setItems((cur) => cur.map((r) => (r.reviewId === updated.reviewId ? updated : r)));
+    } catch (err) {
+      pushToast({
+        title: "Não foi possível registrar seu voto",
+        body: err instanceof Error ? err.message : undefined,
+        tone: "warning",
+      });
+    }
+  }
+
   function startEditing() {
+    if (!user) {
+      pushToast({ title: "Entre na sua conta para avaliar", tone: "info" });
+      return;
+    }
+    if (!page?.canReview) {
+      pushToast({ title: "Só quem tem o jogo na biblioteca pode avaliar", tone: "info" });
+      return;
+    }
     setDraftRecommended(page?.viewerReview?.isRecommended ?? null);
     setDraftBody(page?.viewerReview?.body ?? "");
     setEditing(true);
@@ -231,182 +408,217 @@ export function GameReviewsSection({
   const summary = page?.summary ?? null;
   const trimmedLength = draftBody.trim().length;
   const own = page?.viewerReview ?? null;
+  const tab = (active: boolean) =>
+    `rounded-md px-2.5 py-1.5 text-[11px] font-semibold transition ${
+      active ? "bg-[#1f2937] text-white" : "text-slate-400 hover:text-slate-200"
+    }`;
 
   return (
-    <section id="avaliacoes" className="scroll-mt-32 space-y-5 rounded-2xl border border-slate-800 bg-[#111827] p-6">
+    <section id="avaliacoes" className="scroll-mt-32 space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="font-display text-xl font-extrabold text-white">Avaliações dos jogadores</h2>
-          {summary && (
-            <p className="mt-1 text-sm">
-              <b className={summaryTone(summary)}>{summary.label}</b>
-              {summary.totalReviews > 0 && (
-                <span className="text-slate-400">
-                  {" "}
-                  · {summary.positivePercent}% de {summary.totalReviews}{" "}
-                  {summary.totalReviews === 1 ? "avaliação positiva" : "avaliações positivas"}
-                </span>
-              )}
-            </p>
-          )}
+          <span className="text-[11px] font-bold uppercase tracking-wider text-sky-400">Avaliações dos jogadores</span>
+          <h2 className="font-heading text-2xl font-bold text-white">O que a comunidade acha</h2>
         </div>
-        {summary && summary.totalReviews > 0 && (
-          <div className="h-2 w-48 overflow-hidden rounded-full bg-rose-500/40" aria-hidden>
-            <div className="h-full bg-sky-400" style={{ width: `${summary.positivePercent}%` }} />
-          </div>
+        {!editing && (
+          <button
+            type="button"
+            onClick={startEditing}
+            className="rounded-lg bg-orange-500 px-4 py-2.5 text-sm font-bold text-slate-950 shadow-lg shadow-orange-500/20 hover:bg-orange-400"
+          >
+            ✍️ {own ? "Editar sua avaliação" : "Escrever avaliação"}
+          </button>
         )}
       </div>
 
-      {/* Avaliação do próprio jogador */}
-      {user && page && (
-        page.canReview ? (
-          editing ? (
-            <div className="space-y-3 rounded-xl border border-sky-500/30 bg-[#0D1321] p-4">
-              <b className="text-sm text-white">{own ? "Editar sua avaliação" : "Você recomenda este jogo?"}</b>
-              <div className="flex gap-2">
-                {[
-                  { value: true, label: "👍 Sim, recomendo", active: "border-sky-400 bg-sky-400/15 text-sky-200" },
-                  { value: false, label: "👎 Não recomendo", active: "border-rose-400 bg-rose-400/15 text-rose-200" },
-                ].map((opt) => (
-                  <button
-                    key={String(opt.value)}
-                    type="button"
-                    aria-pressed={draftRecommended === opt.value}
-                    onClick={() => setDraftRecommended(opt.value)}
-                    className={`rounded-lg border px-3.5 py-2 text-xs font-bold transition ${
-                      draftRecommended === opt.value ? opt.active : "border-slate-700 text-slate-300 hover:border-slate-500"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-              <textarea
-                value={draftBody}
-                onChange={(e) => setDraftBody(e.target.value.slice(0, REVIEW_MAX))}
-                rows={5}
-                placeholder="Conte o que achou: jogabilidade, desempenho, diversão com amigos…"
-                aria-label="Texto da avaliação"
-                className="w-full resize-y rounded-lg border border-slate-700 bg-[#111827] p-3 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className={`text-[11px] ${trimmedLength < REVIEW_MIN ? "text-slate-500" : "text-slate-400"}`}>
-                  {trimmedLength < REVIEW_MIN
-                    ? `Mínimo de ${REVIEW_MIN} caracteres`
-                    : `${trimmedLength}/${REVIEW_MAX}`}
-                </span>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setEditing(false)}
-                    className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-bold text-slate-300"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    disabled={saving || draftRecommended === null || trimmedLength < REVIEW_MIN}
-                    onClick={() => void saveReview()}
-                    className="rounded-lg bg-orange-500 px-4 py-2 text-xs font-extrabold text-slate-950 hover:bg-orange-400 disabled:opacity-50"
-                  >
-                    {saving ? "Publicando…" : own ? "Salvar alterações" : "Publicar avaliação"}
-                  </button>
-                </div>
-              </div>
+      {/* RESUMO: geral · últimos 30 dias · por plataforma */}
+      <div className="grid gap-6 rounded-xl border border-slate-800 bg-[#111827] p-5 md:grid-cols-[1fr_1fr_0.8fr]">
+        <SummaryBlock eyebrow="Geral" summary={summary} />
+        <SummaryBlock eyebrow="Recentes · 30 dias" summary={page?.recentSummary} />
+        <div className="space-y-2">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Por plataforma</span>
+          {(
+            [
+              ["🌐 Navegador", page?.webGlSummary],
+              ["🖥️ PC (Launcher)", page?.windowsSummary],
+            ] as const
+          ).map(([label, s]) => (
+            <div key={label} className="flex items-center justify-between text-xs">
+              <span className="text-slate-300">{label}</span>
+              <span className="font-mono-num text-slate-400">
+                {s && s.totalReviews > 0 ? `${s.positivePercent}% · ${s.totalReviews}` : "—"}
+              </span>
             </div>
-          ) : own ? (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">Sua avaliação</span>
-                <div className="flex gap-3 text-xs font-bold">
-                  <button type="button" onClick={startEditing} className="text-sky-400 hover:underline">
-                    Editar
-                  </button>
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => void deleteReview()}
-                    className="text-rose-400 hover:underline"
-                  >
-                    Excluir
-                  </button>
-                </div>
-              </div>
-              <ReviewCard review={own} />
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-slate-700 p-4">
-              <p className="text-sm text-slate-300">Você tem este jogo. Que tal contar o que achou?</p>
-              <button
-                type="button"
-                onClick={startEditing}
-                className="rounded-lg bg-orange-500 px-4 py-2 text-xs font-extrabold text-slate-950 hover:bg-orange-400"
-              >
-                Escrever avaliação
-              </button>
-            </div>
-          )
-        ) : (
-          <p className="rounded-xl border border-dashed border-slate-800 p-3 text-xs text-slate-400">
-            Só quem tem o jogo na biblioteca pode avaliar.
-          </p>
-        )
-      )}
-
-      <div role="tablist" aria-label="Filtrar avaliações" className="flex gap-1">
-        {(
-          [
-            ["all", "Todas"],
-            ["positive", "Positivas"],
-            ["negative", "Negativas"],
-          ] as const
-        ).map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            role="tab"
-            aria-selected={filter === value}
-            onClick={() => setFilter(value)}
-            className={`rounded-lg px-3.5 py-2 text-xs font-bold transition ${
-              filter === value ? "bg-sky-400/15 text-sky-300" : "text-slate-400 hover:bg-slate-800"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+          ))}
+        </div>
       </div>
 
-      {loadError ? (
-        <p className="text-sm text-rose-300">{loadError}</p>
-      ) : !page ? (
-        <p className="text-sm text-slate-400">Carregando avaliações…</p>
-      ) : items.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-sm text-slate-400">
-          {summary?.totalReviews ? "Nenhuma avaliação neste filtro." : "Ainda não há avaliações. Seja o primeiro!"}
-        </p>
-      ) : (
-        <div className="space-y-3">
-          {items.map((review) => (
-            <ReviewCard key={review.reviewId} review={review} />
-          ))}
+      {/* EDITOR DA PRÓPRIA AVALIAÇÃO */}
+      {editing && (
+        <div className="space-y-3 rounded-xl border border-sky-500/30 bg-[#0D1321] p-4">
+          <b className="text-sm text-white">{own ? "Editar sua avaliação" : "Você recomenda este jogo?"}</b>
+          <div className="flex gap-2">
+            {[
+              { value: true, label: "👍 Sim, recomendo", active: "border-emerald-400 bg-emerald-400/15 text-emerald-200" },
+              { value: false, label: "👎 Não recomendo", active: "border-rose-400 bg-rose-400/15 text-rose-200" },
+            ].map((opt) => (
+              <button
+                key={String(opt.value)}
+                type="button"
+                aria-pressed={draftRecommended === opt.value}
+                onClick={() => setDraftRecommended(opt.value)}
+                className={`rounded-lg border px-3.5 py-2 text-xs font-bold transition ${
+                  draftRecommended === opt.value ? opt.active : "border-slate-700 text-slate-300 hover:border-slate-500"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <textarea
+            value={draftBody}
+            onChange={(e) => setDraftBody(e.target.value.slice(0, REVIEW_MAX))}
+            rows={5}
+            placeholder="Conte o que achou: jogabilidade, desempenho, diversão com amigos…"
+            aria-label="Texto da avaliação"
+            className="w-full resize-y rounded-lg border border-slate-700 bg-[#111827] p-3 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] text-slate-500">
+              {trimmedLength < REVIEW_MIN ? `Mínimo de ${REVIEW_MIN} caracteres` : `${trimmedLength}/${REVIEW_MAX}`}
+            </span>
+            <div className="flex gap-2">
+              {own && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void deleteReview()}
+                  className="rounded-lg px-3.5 py-2 text-xs font-bold text-rose-400 hover:underline"
+                >
+                  Excluir
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setEditing(false)}
+                className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-bold text-slate-300"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={saving || draftRecommended === null || trimmedLength < REVIEW_MIN}
+                onClick={() => void saveReview()}
+                className="rounded-lg bg-orange-500 px-4 py-2 text-xs font-extrabold text-slate-950 hover:bg-orange-400 disabled:opacity-50"
+              >
+                {saving ? "Publicando…" : own ? "Salvar alterações" : "Publicar avaliação"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
-      {page?.nextCursor && (
-        <button
-          type="button"
-          disabled={loadingMore}
-          onClick={() => void loadMore()}
-          className="w-full rounded-xl border border-slate-700 py-2.5 text-xs font-bold text-slate-200 hover:border-sky-400 disabled:opacity-60"
-        >
-          {loadingMore ? "Carregando…" : "Ver mais avaliações"}
-        </button>
-      )}
+      {/* FILTROS */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          <div role="group" aria-label="Ordenar e filtrar" className="flex rounded-lg border border-slate-800 bg-[#0D1321] p-1">
+            <button type="button" className={tab(sort === "helpful" && filter === "all")} onClick={() => { setSort("helpful"); setFilter("all"); }}>
+              Mais úteis
+            </button>
+            <button type="button" className={tab(sort === "recent" && filter === "all")} onClick={() => { setSort("recent"); setFilter("all"); }}>
+              Recentes
+            </button>
+            <button type="button" className={tab(filter === "positive")} onClick={() => setFilter("positive")}>
+              👍 Positivas
+            </button>
+            <button type="button" className={tab(filter === "negative")} onClick={() => setFilter("negative")}>
+              👎 Negativas
+            </button>
+          </div>
+          <div role="group" aria-label="Plataforma" className="flex rounded-lg border border-slate-800 bg-[#0D1321] p-1">
+            {(
+              [
+                ["all", "Todas"],
+                ["webgl", "🌐 Navegador"],
+                ["windows", "🖥️ PC"],
+              ] as const
+            ).map(([value, label]) => (
+              <button key={value} type="button" className={tab(platform === value)} onClick={() => setPlatform(value)}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {summary && summary.totalReviews > 0 && (
+          <span className="text-[11px] text-slate-500">
+            Mostrando {items.length} de {summary.totalReviews}
+          </span>
+        )}
+      </div>
+
+      <div className="grid gap-5 lg:grid-cols-[1fr_280px]">
+        <div className="space-y-3">
+          {own && !editing && filter === "all" && platform === "all" && (
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Sua avaliação</span>
+              <ReviewCard review={own} canVote={false} />
+            </div>
+          )}
+          {loadError ? (
+            <p className="text-sm text-rose-300">{loadError}</p>
+          ) : !page ? (
+            <p className="text-sm text-slate-400">Carregando avaliações…</p>
+          ) : items.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-sm text-slate-400">
+              {summary?.totalReviews ? "Nenhuma avaliação neste filtro." : "Ainda não há avaliações. Seja o primeiro!"}
+            </p>
+          ) : (
+            items
+              .filter((r) => !r.isOwn)
+              .map((review) => (
+                <ReviewCard key={review.reviewId} review={review} canVote={!!user} onVote={(r, h, f) => void vote(r, h, f)} />
+              ))
+          )}
+          {page?.nextCursor && (
+            <button
+              type="button"
+              disabled={loadingMore}
+              onClick={() => void loadMore()}
+              className="w-full rounded-xl border border-slate-700 py-2.5 text-xs font-bold text-slate-200 hover:border-sky-400 disabled:opacity-60"
+            >
+              {loadingMore ? "Carregando…" : "Ver mais avaliações"}
+            </button>
+          )}
+        </div>
+
+        <aside className="space-y-2.5">
+          <b className="font-heading text-sm text-white">Recentes</b>
+          {recent.length === 0 ? (
+            <p className="text-[11px] text-slate-500">Nenhuma avaliação recente.</p>
+          ) : (
+            <ul className="space-y-2">
+              {recent.map((r) => (
+                <CompactReview key={r.reviewId} review={r} />
+              ))}
+            </ul>
+          )}
+          {page?.nextCursor && summary && (
+            <button
+              type="button"
+              disabled={loadingMore}
+              onClick={() => void loadMore()}
+              className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:border-sky-400"
+            >
+              Ver todas as {summary.totalReviews} avaliações ›
+            </button>
+          )}
+        </aside>
+      </div>
     </section>
   );
 }
 
-export function GameCommentsSection({ slug }: { slug: string }) {
+export function GameCommentsSection({ slug, aside }: { slug: string; aside?: ReactNode }) {
   const { user, profile, pushToast } = usePlatform();
   const [page, setPage] = useState<GameCommentPage | null>(null);
   const [items, setItems] = useState<GameComment[]>([]);
@@ -496,92 +708,112 @@ export function GameCommentsSection({ slug }: { slug: string }) {
   }
 
   return (
-    <section id="comentarios" className="scroll-mt-32 space-y-5 rounded-2xl border border-slate-800 bg-[#111827] p-6">
-      <h2 className="font-display text-xl font-extrabold text-white">
-        Comentários{" "}
-        {page && page.totalComments > 0 && (
-          <span className="font-mono-num text-base text-slate-500">({page.totalComments})</span>
-        )}
-      </h2>
+    <section id="comunidade" className="scroll-mt-32 space-y-5">
+      <div>
+        <span className="text-[11px] font-bold uppercase tracking-wider text-violet-400">Comunidade</span>
+        <h2 className="font-heading text-2xl font-bold text-white">
+          Comentários e discussões{" "}
+          {page && page.totalComments > 0 && (
+            <span className="font-mono-num text-base text-slate-500">({page.totalComments})</span>
+          )}
+        </h2>
+      </div>
 
-      {user && (
-        <div className="flex gap-3">
-          <Avatar iconId={profile?.profileIconId ?? 1} />
-          <div className="flex-1 space-y-2">
-            <textarea
-              value={draft}
-              onChange={(e) => setDraft(e.target.value.slice(0, COMMENT_MAX))}
-              rows={2}
-              placeholder="Escreva um comentário para a comunidade…"
-              aria-label="Novo comentário"
-              className="w-full resize-y rounded-lg border border-slate-700 bg-[#0D1321] p-3 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
-            />
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-slate-500">
-                {draft.length}/{COMMENT_MAX}
-              </span>
+      <div className="grid gap-5 lg:grid-cols-[1fr_280px]">
+        <div className="space-y-3">
+          {user && (
+            <div className="flex items-start gap-3 rounded-xl border border-slate-800 bg-[#111827] p-3">
+              <Avatar iconId={profile?.profileIconId ?? 1} size={32} />
+              <div className="flex-1 space-y-2">
+                <textarea
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value.slice(0, COMMENT_MAX))}
+                  rows={draft ? 3 : 1}
+                  placeholder="Escreva um comentário para a comunidade…"
+                  aria-label="Novo comentário"
+                  className="w-full resize-y bg-transparent py-1.5 text-sm text-white placeholder:text-slate-500 focus:outline-none"
+                />
+                {draft && (
+                  <span className="text-[11px] text-slate-500">
+                    {draft.length}/{COMMENT_MAX}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 disabled={posting || draft.trim().length === 0}
                 onClick={() => void postComment()}
-                className="rounded-lg bg-sky-400 px-4 py-2 text-xs font-extrabold text-slate-950 hover:bg-sky-300 disabled:opacity-50"
+                className="rounded-lg bg-orange-500 px-3.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-orange-400 disabled:opacity-50"
               >
-                {posting ? "Enviando…" : "Comentar"}
+                {posting ? "Enviando…" : "Publicar"}
               </button>
             </div>
-          </div>
+          )}
+
+          {loadError ? (
+            <p className="text-sm text-rose-300">{loadError}</p>
+          ) : !page ? (
+            <p className="text-sm text-slate-400">Carregando comentários…</p>
+          ) : items.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-sm text-slate-400">
+              Nenhum comentário ainda. Comece a conversa!
+            </p>
+          ) : (
+            <ul className="space-y-3">
+              {items.map((comment) => (
+                <li
+                  key={comment.commentId}
+                  className={`flex gap-3 rounded-xl border p-3.5 ${
+                    comment.isStudioPost ? "border-orange-500/60 bg-orange-500/[0.04]" : "border-slate-800 bg-[#111827]"
+                  }`}
+                >
+                  <Avatar iconId={comment.profileIconId} size={32} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <b className="text-sm text-white">{comment.playerName}</b>
+                      {comment.isStudioPost ? (
+                        <span className="rounded-full border border-orange-500/60 bg-orange-500/15 px-2 py-0.5 text-[10px] font-extrabold tracking-wider text-orange-300">
+                          PRODUTORA
+                        </span>
+                      ) : (
+                        comment.authorOwnsGame && (
+                          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                            Tem o jogo
+                          </span>
+                        )
+                      )}
+                      <span className="text-[11px] text-slate-500">{formatRelativeTime(comment.createdAtUtc)}</span>
+                      {comment.canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => void deleteComment(comment.commentId)}
+                          className="ml-auto text-[11px] font-semibold text-slate-500 hover:text-rose-400"
+                        >
+                          Apagar
+                        </button>
+                      )}
+                    </div>
+                    <p className="mt-1 whitespace-pre-line break-words text-sm text-slate-300">{comment.body}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {page?.nextCursor && (
+            <button
+              type="button"
+              disabled={loadingMore}
+              onClick={() => void loadMore()}
+              className="w-full rounded-xl border border-slate-700 py-2.5 text-xs font-bold text-slate-200 hover:border-sky-400 disabled:opacity-60"
+            >
+              {loadingMore ? "Carregando…" : "Ver comentários anteriores"}
+            </button>
+          )}
         </div>
-      )}
 
-      {loadError ? (
-        <p className="text-sm text-rose-300">{loadError}</p>
-      ) : !page ? (
-        <p className="text-sm text-slate-400">Carregando comentários…</p>
-      ) : items.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-sm text-slate-400">
-          Nenhum comentário ainda. Comece a conversa!
-        </p>
-      ) : (
-        <ul className="space-y-4">
-          {items.map((comment) => (
-            <li key={comment.commentId} className="flex gap-3">
-              <Avatar iconId={comment.profileIconId} />
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <b className="text-sm text-white">{comment.playerName}</b>
-                  {comment.authorOwnsGame && (
-                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
-                      Tem o jogo
-                    </span>
-                  )}
-                  <span className="text-[11px] text-slate-500">{formatRelativeTime(comment.createdAtUtc)}</span>
-                  {comment.canDelete && (
-                    <button
-                      type="button"
-                      onClick={() => void deleteComment(comment.commentId)}
-                      className="ml-auto text-[11px] font-semibold text-slate-500 hover:text-rose-400"
-                    >
-                      Apagar
-                    </button>
-                  )}
-                </div>
-                <p className="mt-1 whitespace-pre-line break-words text-sm text-slate-300">{comment.body}</p>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {page?.nextCursor && (
-        <button
-          type="button"
-          disabled={loadingMore}
-          onClick={() => void loadMore()}
-          className="w-full rounded-xl border border-slate-700 py-2.5 text-xs font-bold text-slate-200 hover:border-sky-400 disabled:opacity-60"
-        >
-          {loadingMore ? "Carregando…" : "Ver comentários anteriores"}
-        </button>
-      )}
+        {aside && <aside className="space-y-3">{aside}</aside>}
+      </div>
     </section>
   );
 }

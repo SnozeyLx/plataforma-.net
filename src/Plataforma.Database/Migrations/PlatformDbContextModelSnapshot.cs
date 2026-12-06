@@ -386,6 +386,9 @@ namespace Plataforma.Database.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("varchar(16)");
 
+                    b.Property<string>("StorePageJson")
+                        .HasColumnType("json");
+
                     b.Property<Guid?>("StudioId")
                         .HasColumnType("char(36)");
 
@@ -760,6 +763,30 @@ namespace Plataforma.Database.Migrations
                         .IsUnique();
 
                     b.ToTable("GameReviews");
+                });
+
+            modelBuilder.Entity("Plataforma.Database.Entities.GameReviewVote", b =>
+                {
+                    b.Property<Guid>("ReviewId")
+                        .HasColumnType("char(36)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("char(36)");
+
+                    b.Property<bool>("IsFunny")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<bool?>("IsHelpful")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.HasKey("ReviewId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("GameReviewVotes");
                 });
 
             modelBuilder.Entity("Plataforma.Database.Entities.GameSession", b =>
@@ -1863,6 +1890,21 @@ namespace Plataforma.Database.Migrations
                     b.HasOne("Plataforma.Database.Entities.Game", null)
                         .WithMany()
                         .HasForeignKey("GameId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Plataforma.Database.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Plataforma.Database.Entities.GameReviewVote", b =>
+                {
+                    b.HasOne("Plataforma.Database.Entities.GameReview", null)
+                        .WithMany()
+                        .HasForeignKey("ReviewId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 

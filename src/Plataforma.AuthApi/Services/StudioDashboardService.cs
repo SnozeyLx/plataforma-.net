@@ -43,6 +43,19 @@ public interface IStudioDashboardService
         AddStudioMemberRequest request,
         CancellationToken cancellationToken);
 
+    Task<ServiceResult<StorePageContent>> GetStorePageAsync(
+        Guid userId,
+        bool isAdmin,
+        string gameSlug,
+        CancellationToken cancellationToken);
+
+    Task<ServiceResult<StorePageContent>> UpdateStorePageAsync(
+        Guid userId,
+        bool isAdmin,
+        string gameSlug,
+        StorePageContent request,
+        CancellationToken cancellationToken);
+
     Task<ServiceResult<bool>> RemoveMemberAsync(
         Guid userId,
         bool isAdmin,

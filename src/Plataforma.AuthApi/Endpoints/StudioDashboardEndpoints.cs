@@ -39,6 +39,20 @@ public static class StudioDashboardEndpoints
             .WithSummary("Last 50 price and promotion changes of a game, with who made them")
             .Produces<IReadOnlyList<GamePriceChangeResponse>>();
 
+        group.MapGet("/games/{slug}/store-page", GetStorePageAsync)
+            .WithName("GetStudioGameStorePage")
+            .WithSummary("Editorial content of the public game page (badge, headline, modes, highlights, tags, info)")
+            .Produces<StorePageContent>()
+            .Produces(StatusCodes.Status403Forbidden);
+
+        group.MapPut("/games/{slug}/store-page", UpdateStorePageAsync)
+            .WithName("UpdateStudioGameStorePage")
+            .WithSummary("Replace the editorial content of the public game page; empty fields fall back to defaults")
+            .Accepts<StorePageContent>("application/json")
+            .Produces<StorePageContent>()
+            .Produces(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status403Forbidden);
+
         group.MapPost("/games/{slug}/updates", PublishUpdateAsync)
             .WithName("PublishStudioGameUpdate")
             .WithSummary("Publish a new version with patch notes and notify the game's owners")
@@ -94,6 +108,45 @@ public static class StudioDashboardEndpoints
 
         return WalletEndpointHelpers.ToHttpResult(
             await service.UpdatePricingAsync(caller.Value.UserId, caller.Value.IsAdmin, slug, request, cancellationToken));
+    }
+
+    private static async Task<IResult> GetStorePageAsync(
+        string slug,
+        ClaimsPrincipal principal,
+        IStudioDashboardService service,
+        UserManager<ApplicationUser> userManager,
+        IOptions<PlatformAdminOptions> adminOptions,
+        CancellationToken cancellationToken)
+    {
+        var caller = await ResolveCallerAsync(principal, userManager, adminOptions);
+        return caller is null
+            ? TypedResults.Unauthorized()
+            : WalletEndpointHelpers.ToHttpResult(
+                await service.GetStorePageAsync(caller.Value.UserId, caller.Value.IsAdmin, slug, cancellationToken));
+    }
+
+    private static async Task<IResult> UpdateStorePageAsync(
+        string slug,
+        StorePageContent? request,
+        ClaimsPrincipal principal,
+        IStudioDashboardService service,
+        UserManager<ApplicationUser> userManager,
+        IOptions<PlatformAdminOptions> adminOptions,
+        CancellationToken cancellationToken)
+    {
+        var caller = await ResolveCallerAsync(principal, userManager, adminOptions);
+        if (caller is null)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        if (request is null)
+        {
+            return TypedResults.Problem(detail: "Envie o conteúdo da página.", statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        return WalletEndpointHelpers.ToHttpResult(
+            await service.UpdateStorePageAsync(caller.Value.UserId, caller.Value.IsAdmin, slug, request, cancellationToken));
     }
 
     private static async Task<IResult> GetPriceHistoryAsync(

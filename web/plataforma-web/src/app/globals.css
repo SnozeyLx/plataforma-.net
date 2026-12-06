@@ -36,6 +36,10 @@ body {
   font-family: "Oxanium", "Inter", system-ui, sans-serif;
 }
 
+.font-heading {
+  font-family: "Space Grotesk", "Inter", system-ui, sans-serif;
+}
+
 .font-mono-num {
   font-family: "JetBrains Mono", ui-monospace, monospace;
 }

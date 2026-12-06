@@ -60,7 +60,8 @@ public sealed record StoreGameDetailResponse(
     bool IsFavorite,
     bool WebGlBuildAvailable,
     bool WindowsBuildAvailable,
-    StudioSummaryResponse? Studio);
+    StudioSummaryResponse? Studio,
+    string? StorePageJson = null);
 
 /// <summary>
 /// Producer / studio creator page payload with follower stats and published games.

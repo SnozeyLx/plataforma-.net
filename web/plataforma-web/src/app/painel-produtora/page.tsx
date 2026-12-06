@@ -13,11 +13,15 @@ import type {
   StudioDashboardGame,
   StudioDashboardStudio,
   StudioMemberItem,
+  StorePageContent,
+  StorePageMode,
 } from "@/lib/platform-types";
 import { getEffectivePriceCents } from "@/lib/store-catalog";
 import { formatBrl, parseBrlToCents } from "@/lib/wallet";
 
-type GameTab = "pricing" | "updates" | "history";
+type GameTab = "pricing" | "store" | "updates" | "history";
+
+const BADGE_SUGGESTIONS = ["Escolha da produtora", "Novo", "Acesso antecipado", "Grátis para jogar", "Coop", "Multijogador"];
 
 const MAX_DISCOUNT = 95;
 const QUICK_DISCOUNTS = [10, 20, 25, 33, 50, 75];
@@ -303,6 +307,7 @@ function GamePanel({
         {(
           [
             ["pricing", "Preço e promoção"],
+            ["store", "Página da loja"],
             ["updates", "Atualizações"],
             ["history", "Histórico de preços"],
           ] as const
@@ -323,6 +328,7 @@ function GamePanel({
       </div>
 
       {tab === "pricing" && <PricingForm game={game} onUpdated={onUpdated} />}
+      {tab === "store" && <StorePageForm game={game} />}
       {tab === "updates" && <UpdatesForm game={game} onPublished={onReload} />}
       {tab === "history" && <PriceHistory slug={game.slug} />}
     </section>
@@ -783,5 +789,213 @@ function TeamPanel({ studio, onChanged }: { studio: StudioDashboardStudio; onCha
         </button>
       </div>
     </section>
+  );
+}
+
+const EMPTY_MODE: StorePageMode = { icon: "", title: "", text: "" };
+
+function StorePageForm({ game }: { game: StudioDashboardGame }) {
+  const { pushToast } = usePlatform();
+  const [page, setPage] = useState<StorePageContent | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [highlights, setHighlights] = useState("");
+  const [tags, setTags] = useState("");
+  const [modes, setModes] = useState<StorePageMode[]>([]);
+  const [saving, setSaving] = useState(false);
+  const endpoint = `/api/platform/studio-dashboard/games/${encodeURIComponent(game.slug)}/store-page`;
+
+  const applyLoaded = useCallback((loaded: StorePageContent) => {
+    setPage(loaded);
+    setHighlights((loaded.highlights ?? []).join("\n"));
+    setTags((loaded.tags ?? []).join(", "));
+    setModes(loaded.modes?.length ? loaded.modes : [{ ...EMPTY_MODE }]);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void apiFetch<StorePageContent>(endpoint)
+      .then((loaded) => {
+        if (active) applyLoaded(loaded);
+      })
+      .catch((err) => {
+        if (active) setLoadError(err instanceof Error ? err.message : "Não foi possível carregar a página.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [applyLoaded, endpoint]);
+
+  if (loadError) return <p className="text-sm text-rose-300">{loadError}</p>;
+  if (!page) return <p className="text-sm text-slate-400">Carregando página da loja…</p>;
+
+  const set = (field: keyof StorePageContent) => (e: { target: { value: string } }) =>
+    setPage((cur) => (cur ? { ...cur, [field]: e.target.value } : cur));
+
+  async function save() {
+    if (!page) return;
+    setSaving(true);
+    try {
+      const saved = await apiFetch<StorePageContent>(endpoint, {
+        method: "PUT",
+        body: JSON.stringify({
+          ...page,
+          modes: modes.filter((m) => m.title?.trim()),
+          highlights: highlights.split("\n").map((l) => l.replace(/^[-•*◆]\s*/, "").trim()).filter(Boolean),
+          tags: tags.split(",").map((t) => t.trim()).filter(Boolean),
+        }),
+      });
+      applyLoaded(saved);
+      pushToast({ title: "Página da loja atualizada", body: "As mudanças já aparecem na página do jogo.", tone: "success" });
+    } catch (err) {
+      pushToast({
+        title: "Não foi possível salvar",
+        body: err instanceof Error ? err.message : undefined,
+        tone: "error",
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const input =
+    "w-full rounded-lg border border-slate-700 bg-[#0D1321] px-3 py-2 text-sm text-white placeholder:text-slate-600 focus:border-sky-400 focus:outline-none";
+  const field = (label: string, key: keyof StorePageContent, placeholder: string, max = 60) => (
+    <label className="block space-y-1.5">
+      <span className="text-xs font-bold text-slate-300">{label}</span>
+      <input
+        value={(page[key] as string | null | undefined) ?? ""}
+        onChange={set(key)}
+        maxLength={max}
+        placeholder={placeholder}
+        className={input}
+      />
+    </label>
+  );
+
+  return (
+    <div className="space-y-6">
+      <p className="rounded-xl border border-dashed border-slate-700 p-3 text-[11px] text-slate-400">
+        Tudo aqui é opcional: o que ficar vazio usa o padrão da loja (descrição, capturas e categoria do jogo). Título,
+        descrição e imagens continuam vindo do cadastro do jogo.
+      </p>
+
+      <div className="grid gap-6 xl:grid-cols-2">
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            {field("Selo da produtora", "badge", "Ex.: Escolha da produtora", 60)}
+            <div className="flex flex-wrap gap-1.5">
+              {BADGE_SUGGESTIONS.map((b) => (
+                <button
+                  key={b}
+                  type="button"
+                  onClick={() => setPage((cur) => (cur ? { ...cur, badge: cur.badge === b ? "" : b } : cur))}
+                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                    page.badge === b
+                      ? "border-orange-500 bg-orange-500/15 text-orange-300"
+                      : "border-slate-700 text-slate-400 hover:border-slate-500"
+                  }`}
+                >
+                  {b}
+                </button>
+              ))}
+            </div>
+            <span className="block text-[11px] text-slate-500">
+              Aparece na capa e no quadro de compra (some para quem já tem o jogo ou durante promoções).
+            </span>
+          </div>
+          {field("Chamada (título do “Sobre o jogo”)", "headline", "Ex.: Bata. Derrape. Sobreviva.")}
+          {field("Link da mídia de destaque (https)", "mediaUrl", "https://… (GIF, PNG ou JPG)", 500)}
+          {field("Legenda da mídia", "mediaLabel", "Ex.: GIF · drift na rampa")}
+          <div className="grid gap-4 sm:grid-cols-3">
+            {field("Classificação", "ageRating", "L · Livre")}
+            {field("Idiomas", "languages", "Português")}
+            {field("Jogadores", "players", "1–8 · Online")}
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            {field("Tamanho no navegador", "downloadSizeWeb", "38 MB")}
+            {field("Tamanho no PC", "downloadSizePc", "1,2 GB")}
+          </div>
+        </div>
+
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <span className="text-xs font-bold text-slate-300">Modos de jogo (até 6)</span>
+            {modes.map((mode, idx) => (
+              <div key={idx} className="flex gap-2">
+                <input
+                  value={mode.icon ?? ""}
+                  onChange={(e) => setModes((cur) => cur.map((m, i) => (i === idx ? { ...m, icon: e.target.value } : m)))}
+                  maxLength={8}
+                  placeholder="🏁"
+                  aria-label="Ícone"
+                  className={`${input} w-14 text-center`}
+                />
+                <input
+                  value={mode.title ?? ""}
+                  onChange={(e) => setModes((cur) => cur.map((m, i) => (i === idx ? { ...m, title: e.target.value } : m)))}
+                  maxLength={60}
+                  placeholder="Corrida rápida"
+                  aria-label="Título do modo"
+                  className={`${input} w-40`}
+                />
+                <input
+                  value={mode.text ?? ""}
+                  onChange={(e) => setModes((cur) => cur.map((m, i) => (i === idx ? { ...m, text: e.target.value } : m)))}
+                  maxLength={240}
+                  placeholder="3 min, até 8 pilotos…"
+                  aria-label="Descrição do modo"
+                  className={input}
+                />
+                <button
+                  type="button"
+                  aria-label="Remover modo"
+                  onClick={() => setModes((cur) => cur.filter((_, i) => i !== idx))}
+                  className="px-2 text-slate-500 hover:text-rose-400"
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+            {modes.length < 6 && (
+              <button
+                type="button"
+                onClick={() => setModes((cur) => [...cur, { ...EMPTY_MODE }])}
+                className="text-xs font-bold text-sky-400 hover:underline"
+              >
+                + Adicionar modo
+              </button>
+            )}
+          </div>
+          <label className="block space-y-1.5">
+            <span className="text-xs font-bold text-slate-300">Destaques (um por linha, até 10)</span>
+            <textarea
+              value={highlights}
+              onChange={(e) => setHighlights(e.target.value)}
+              rows={5}
+              placeholder={"Física exagerada: cada colisão é diferente.\nProgresso na nuvem entre navegador e PC."}
+              className={`${input} resize-y`}
+            />
+          </label>
+          <label className="block space-y-1.5">
+            <span className="text-xs font-bold text-slate-300">Tags (separadas por vírgula, até 10)</span>
+            <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="Corrida, Arcade, PvP" className={input} />
+          </label>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => void save()}
+          className="rounded-xl bg-orange-500 px-5 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-orange-400 disabled:opacity-50"
+        >
+          {saving ? "Salvando…" : "Salvar página da loja"}
+        </button>
+        <Link href={`/jogos/${encodeURIComponent(game.slug)}`} className="text-xs font-bold text-sky-400 hover:underline">
+          Ver página do jogo ›
+        </Link>
+      </div>
+    </div>
   );
 }

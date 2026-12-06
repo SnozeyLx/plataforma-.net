@@ -17,7 +17,13 @@ public sealed record GameReviewResponse(
     long PlaytimeSeconds,
     DateTimeOffset CreatedAtUtc,
     DateTimeOffset UpdatedAtUtc,
-    bool IsOwn);
+    bool IsOwn,
+    string? PlayedOn = null,
+    int AuthorReviewCount = 0,
+    int HelpfulCount = 0,
+    int FunnyCount = 0,
+    bool? ViewerHelpful = null,
+    bool ViewerFunny = false);
 
 /// <summary>A page of reviews plus the summary and the viewer's own review.</summary>
 public sealed record GameReviewPageResponse(
@@ -25,7 +31,15 @@ public sealed record GameReviewPageResponse(
     bool CanReview,
     GameReviewResponse? ViewerReview,
     IReadOnlyList<GameReviewResponse> Items,
-    string? NextCursor);
+    string? NextCursor,
+    GameReviewSummaryResponse? RecentSummary = null,
+    GameReviewSummaryResponse? WebGlSummary = null,
+    GameReviewSummaryResponse? WindowsSummary = null);
+
+/// <summary>
+/// The viewer's reaction to a review: <c>Helpful</c> true/false/null (Útil? Sim/Não/sem voto) and <c>Funny</c>.
+/// </summary>
+public sealed record VoteGameReviewRequest(bool? Helpful, bool Funny);
 
 /// <summary>Creates or replaces the viewer's review.</summary>
 public sealed record UpsertGameReviewRequest(bool IsRecommended, string? Body);
@@ -38,7 +52,8 @@ public sealed record GameCommentResponse(
     string Body,
     bool AuthorOwnsGame,
     DateTimeOffset CreatedAtUtc,
-    bool CanDelete);
+    bool CanDelete,
+    bool IsStudioPost = false);
 
 /// <summary>A page of comments, newest first.</summary>
 public sealed record GameCommentPageResponse(

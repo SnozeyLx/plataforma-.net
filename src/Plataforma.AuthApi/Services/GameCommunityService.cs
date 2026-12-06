@@ -17,6 +17,15 @@ public interface IGameCommunityService
         string? filter,
         string? cursor,
         int limit,
+        CancellationToken cancellationToken,
+        string? sort = null,
+        string? platform = null);
+
+    Task<ServiceResult<GameReviewResponse>> VoteReviewAsync(
+        Guid userId,
+        string slug,
+        Guid reviewId,
+        VoteGameReviewRequest request,
         CancellationToken cancellationToken);
 
     Task<ServiceResult<GameReviewResponse>> UpsertReviewAsync(
@@ -57,6 +66,7 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
     public const int CommentMaxLength = 1000;
     public static readonly TimeSpan CommentCooldown = TimeSpan.FromSeconds(20);
     public const int CommentsPerDayLimit = 30;
+    public const int RecentReviewDays = 30;
     private const int MaxPageSize = 50;
 
     public async Task<ServiceResult<GameReviewPageResponse>> GetReviewsAsync(
@@ -65,7 +75,9 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
         string? filter,
         string? cursor,
         int limit,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? sort = null,
+        string? platform = null)
     {
         var gameId = await FindPublishedGameIdAsync(slug, cancellationToken);
         if (gameId is null)
@@ -86,6 +98,25 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
         var positive = counts.Where(c => c.Recommended).Sum(c => c.Count);
         var total = counts.Sum(c => c.Count);
 
+        // Recentes (30 dias) e divisão pela plataforma onde o autor jogou por último (selo "Jogou no navegador/PC").
+        var recentSince = timeProvider.GetUtcNow().UtcDateTime.AddDays(-RecentReviewDays);
+        var recentCounts = await visibleReviews
+            .Where(review => review.CreatedAtUtc >= recentSince)
+            .GroupBy(review => review.IsRecommended)
+            .Select(group => new { Recommended = group.Key, Count = group.Count() })
+            .ToListAsync(cancellationToken);
+        var platformCounts = await (
+                from review in visibleReviews
+                join entitlement in database.GameEntitlements.AsNoTracking()
+                    on new { review.UserId, review.GameId } equals new { entitlement.UserId, entitlement.GameId }
+                where entitlement.LastLaunchedPlatform != null
+                group review by new { entitlement.LastLaunchedPlatform, review.IsRecommended } into grouped
+                select new { grouped.Key.LastLaunchedPlatform, grouped.Key.IsRecommended, Count = grouped.Count() })
+            .ToListAsync(cancellationToken);
+        GameReviewSummaryResponse PlatformSummary(string name) => BuildSummary(
+            platformCounts.Where(c => c.LastLaunchedPlatform == name).Sum(c => c.Count),
+            platformCounts.Where(c => c.LastLaunchedPlatform == name && c.IsRecommended).Sum(c => c.Count));
+
         var filtered = filter?.Trim().ToLowerInvariant() switch
         {
             "positive" => visibleReviews.Where(review => review.IsRecommended),
@@ -97,13 +128,31 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
             filtered = filtered.Where(review => review.UserId != viewerUserId.Value);
         }
 
+        var platformFilter = platform?.Trim().ToLowerInvariant() switch
+        {
+            "webgl" => "webgl",
+            "windows" => "windows",
+            _ => null
+        };
+        if (platformFilter is not null)
+        {
+            filtered = filtered.Where(review => database.GameEntitlements.Any(e =>
+                e.UserId == review.UserId && e.GameId == review.GameId && e.LastLaunchedPlatform == platformFilter));
+        }
+
+        // "Mais úteis" (padrão): mais votos "Útil? Sim" primeiro; "recent": mais novas primeiro.
+        var ordered = string.Equals(sort?.Trim(), "recent", StringComparison.OrdinalIgnoreCase)
+            ? filtered.OrderByDescending(review => review.UpdatedAtUtc).ThenBy(review => review.Id)
+            : filtered
+                .OrderByDescending(review => database.GameReviewVotes.Count(v => v.ReviewId == review.Id && v.IsHelpful == true))
+                .ThenByDescending(review => review.UpdatedAtUtc)
+                .ThenBy(review => review.Id);
+
         var offset = ParseOffset(cursor);
         var pageSize = Math.Clamp(limit <= 0 ? 10 : limit, 1, MaxPageSize);
-        var page = await ProjectReviews(filtered
-                .OrderByDescending(review => review.UpdatedAtUtc)
-                .ThenBy(review => review.Id)
+        var page = await ProjectReviews(ordered
                 .Skip(offset)
-                .Take(pageSize + 1), gameId.Value)
+                .Take(pageSize + 1), gameId.Value, viewerUserId)
             .ToListAsync(cancellationToken);
 
         GameReviewResponse? viewerReview = null;
@@ -115,7 +164,8 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
             var own = await ProjectReviews(
                     database.GameReviews.AsNoTracking()
                         .Where(review => review.GameId == gameId.Value && review.UserId == viewerUserId.Value),
-                    gameId.Value)
+                    gameId.Value,
+                    viewerUserId)
                 .FirstOrDefaultAsync(cancellationToken);
             viewerReview = own is null ? null : ToReviewResponse(own, isOwn: true);
         }
@@ -126,7 +176,68 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
             canReview,
             viewerReview,
             items,
-            page.Count > pageSize ? (offset + pageSize).ToString() : null));
+            page.Count > pageSize ? (offset + pageSize).ToString() : null,
+            BuildSummary(recentCounts.Sum(c => c.Count), recentCounts.Where(c => c.Recommended).Sum(c => c.Count)),
+            PlatformSummary("webgl"),
+            PlatformSummary("windows")));
+    }
+
+    public async Task<ServiceResult<GameReviewResponse>> VoteReviewAsync(
+        Guid userId,
+        string slug,
+        Guid reviewId,
+        VoteGameReviewRequest request,
+        CancellationToken cancellationToken)
+    {
+        var gameId = await FindPublishedGameIdAsync(slug, cancellationToken);
+        if (gameId is null)
+        {
+            return ServiceResult<GameReviewResponse>.Fail(ServiceResultStatus.NotFound, "Jogo não encontrado.");
+        }
+
+        var review = await database.GameReviews.AsNoTracking()
+            .Where(r => r.Id == reviewId && r.GameId == gameId.Value)
+            .Select(r => new { r.UserId })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (review is null)
+        {
+            return ServiceResult<GameReviewResponse>.Fail(ServiceResultStatus.NotFound, "Avaliação não encontrada.");
+        }
+
+        if (review.UserId == userId)
+        {
+            return ServiceResult<GameReviewResponse>.Fail(ServiceResultStatus.Forbidden, "Você não pode votar na sua própria avaliação.");
+        }
+
+        var vote = await database.GameReviewVotes
+            .FirstOrDefaultAsync(v => v.ReviewId == reviewId && v.UserId == userId, cancellationToken);
+        if (request.Helpful is null && !request.Funny)
+        {
+            if (vote is not null)
+            {
+                database.GameReviewVotes.Remove(vote);
+            }
+        }
+        else
+        {
+            if (vote is null)
+            {
+                vote = new GameReviewVote { ReviewId = reviewId, UserId = userId };
+                database.GameReviewVotes.Add(vote);
+            }
+
+            vote.IsHelpful = request.Helpful;
+            vote.IsFunny = request.Funny;
+            vote.UpdatedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
+        }
+
+        await database.SaveChangesAsync(cancellationToken);
+        var row = await ProjectReviews(
+                database.GameReviews.AsNoTracking().Where(r => r.Id == reviewId),
+                gameId.Value,
+                userId)
+            .FirstAsync(cancellationToken);
+        return ServiceResult<GameReviewResponse>.Ok(ToReviewResponse(row, isOwn: false));
     }
 
     public async Task<ServiceResult<GameReviewResponse>> UpsertReviewAsync(
@@ -181,7 +292,8 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
 
         var row = await ProjectReviews(
                 database.GameReviews.AsNoTracking().Where(r => r.Id == review.Id),
-                gameId.Value)
+                gameId.Value,
+                userId)
             .FirstAsync(cancellationToken);
         var response = ToReviewResponse(row, isOwn: true);
         return created ? ServiceResult<GameReviewResponse>.Created(response) : ServiceResult<GameReviewResponse>.Ok(response);
@@ -247,7 +359,9 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
                 row.user.ProfileIconId,
                 row.comment.Body,
                 row.comment.CreatedAtUtc,
-                database.GameEntitlements.Any(e => e.UserId == row.comment.UserId && e.GameId == gameId.Value)))
+                database.GameEntitlements.Any(e => e.UserId == row.comment.UserId && e.GameId == gameId.Value),
+                database.Games.Any(g => g.Id == gameId.Value && g.StudioId != null
+                    && database.StudioMembers.Any(m => m.StudioId == g.StudioId && m.UserId == row.comment.UserId))))
             .ToListAsync(cancellationToken);
 
         var items = page
@@ -323,7 +437,9 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
         var ownsGame = await database.GameEntitlements
             .AnyAsync(e => e.UserId == userId && e.GameId == gameId.Value, cancellationToken);
         return ServiceResult<GameCommentResponse>.Created(ToCommentResponse(
-            new CommentRow(comment.Id, userId, author.PlayerName, author.ProfileIconId, body, now, ownsGame),
+            new CommentRow(comment.Id, userId, author.PlayerName, author.ProfileIconId, body, now, ownsGame,
+                await database.Games.AnyAsync(g => g.Id == gameId.Value && g.StudioId != null
+                    && database.StudioMembers.Any(m => m.StudioId == g.StudioId && m.UserId == userId), cancellationToken)),
             userId,
             viewerIsAdmin: false));
     }
@@ -381,9 +497,11 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
         return new GameReviewSummaryResponse(total, positive, percent, label);
     }
 
-    private IQueryable<ReviewRow> ProjectReviews(IQueryable<GameReview> reviews, Guid gameId) =>
+    private IQueryable<ReviewRow> ProjectReviews(IQueryable<GameReview> reviews, Guid gameId, Guid? viewerUserId) =>
         from review in reviews
         join user in database.Users on review.UserId equals user.Id
+        let viewerVote = database.GameReviewVotes
+            .FirstOrDefault(v => viewerUserId != null && v.ReviewId == review.Id && v.UserId == viewerUserId)
         select new ReviewRow(
             review.Id,
             user.PlayerName,
@@ -395,7 +513,16 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
                 .Select(p => (long?)p.TotalPlaytimeSeconds)
                 .FirstOrDefault() ?? 0,
             review.CreatedAtUtc,
-            review.UpdatedAtUtc);
+            review.UpdatedAtUtc,
+            database.GameEntitlements
+                .Where(e => e.UserId == review.UserId && e.GameId == gameId)
+                .Select(e => e.LastLaunchedPlatform)
+                .FirstOrDefault(),
+            database.GameReviews.Count(r => r.UserId == review.UserId),
+            database.GameReviewVotes.Count(v => v.ReviewId == review.Id && v.IsHelpful == true),
+            database.GameReviewVotes.Count(v => v.ReviewId == review.Id && v.IsFunny),
+            viewerVote == null ? null : viewerVote.IsHelpful,
+            viewerVote != null && viewerVote.IsFunny);
 
     private static GameReviewResponse ToReviewResponse(ReviewRow row, bool isOwn) =>
         new(
@@ -407,7 +534,13 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
             row.PlaytimeSeconds,
             AsUtc(row.CreatedAtUtc),
             AsUtc(row.UpdatedAtUtc),
-            isOwn);
+            isOwn,
+            row.PlayedOn,
+            row.AuthorReviewCount,
+            row.HelpfulCount,
+            row.FunnyCount,
+            row.ViewerHelpful,
+            row.ViewerFunny);
 
     private static GameCommentResponse ToCommentResponse(CommentRow row, Guid? viewerUserId, bool viewerIsAdmin) =>
         new(
@@ -417,7 +550,8 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
             row.Body,
             row.AuthorOwnsGame,
             AsUtc(row.CreatedAtUtc),
-            viewerIsAdmin || (viewerUserId.HasValue && viewerUserId.Value == row.UserId));
+            viewerIsAdmin || (viewerUserId.HasValue && viewerUserId.Value == row.UserId),
+            row.IsStudioPost);
 
     private async Task<Guid?> FindPublishedGameIdAsync(string slug, CancellationToken cancellationToken)
     {
@@ -461,7 +595,13 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
         string Body,
         long PlaytimeSeconds,
         DateTime CreatedAtUtc,
-        DateTime UpdatedAtUtc);
+        DateTime UpdatedAtUtc,
+        string? PlayedOn = null,
+        int AuthorReviewCount = 0,
+        int HelpfulCount = 0,
+        int FunnyCount = 0,
+        bool? ViewerHelpful = null,
+        bool ViewerFunny = false);
 
     private sealed record CommentRow(
         Guid Id,
@@ -470,5 +610,6 @@ public sealed class GameCommunityService(PlatformDbContext database, TimeProvide
         int ProfileIconId,
         string Body,
         DateTime CreatedAtUtc,
-        bool AuthorOwnsGame);
+        bool AuthorOwnsGame,
+        bool IsStudioPost = false);
 }

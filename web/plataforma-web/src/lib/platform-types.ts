@@ -167,6 +167,31 @@ export interface StoreGameDetail {
   webGlBuildAvailable: boolean;
   windowsBuildAvailable: boolean;
   studio: StudioSummary | null;
+  /** Editorial page content edited by the studio (JSON of StorePageContent); null = defaults. */
+  storePageJson?: string | null;
+}
+
+/** One "Modos de jogo" card. */
+export interface StorePageMode {
+  icon?: string | null;
+  title?: string | null;
+  text?: string | null;
+}
+
+/** Editorial content of the game page, edited in the studio dashboard. All fields optional. */
+export interface StorePageContent {
+  badge?: string | null;
+  headline?: string | null;
+  mediaLabel?: string | null;
+  mediaUrl?: string | null;
+  modes?: StorePageMode[] | null;
+  highlights?: string[] | null;
+  tags?: string[] | null;
+  ageRating?: string | null;
+  languages?: string | null;
+  players?: string | null;
+  downloadSizeWeb?: string | null;
+  downloadSizePc?: string | null;
 }
 
 export interface StudioDetail {
@@ -231,10 +256,24 @@ export interface GameReview {
   createdAtUtc: string;
   updatedAtUtc: string;
   isOwn: boolean;
+  /** "webgl" | "windows" | null: where the author last played. */
+  playedOn?: string | null;
+  authorReviewCount?: number;
+  helpfulCount?: number;
+  funnyCount?: number;
+  /** true = útil, false = não útil, null = sem voto. */
+  viewerHelpful?: boolean | null;
+  viewerFunny?: boolean;
 }
+
+export type GameReviewSort = "helpful" | "recent";
+export type GameReviewPlatform = "all" | "webgl" | "windows";
 
 export interface GameReviewPage {
   summary: GameReviewSummary;
+  recentSummary?: GameReviewSummary | null;
+  webGlSummary?: GameReviewSummary | null;
+  windowsSummary?: GameReviewSummary | null;
   canReview: boolean;
   viewerReview: GameReview | null;
   items: GameReview[];
@@ -249,6 +288,8 @@ export interface GameComment {
   authorOwnsGame: boolean;
   createdAtUtc: string;
   canDelete: boolean;
+  /** Author is a member of the game's studio (shows the PRODUTORA badge). */
+  isStudioPost?: boolean;
 }
 
 export interface GameCommentPage {

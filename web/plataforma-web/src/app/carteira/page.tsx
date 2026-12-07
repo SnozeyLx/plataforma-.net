@@ -296,7 +296,7 @@ export default function WalletMarketPage() {
         { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() } },
       );
       pushToast({
-        title: item.kind === "Chip" ? "Fichas compradas" : item.kind === "Character" ? "Personagem desbloqueado" : item.kind === "Victory" ? "Vitória desbloqueada" : item.kind === "Outfit" ? "Roupa desbloqueada" : "Item comprado",
+        title: item.kind === "Chip" ? "Fichas compradas" : item.kind === "Character" ? "Personagem desbloqueado" : item.kind === "Victory" ? "Vitória desbloqueada" : item.kind === "Outfit" ? "Roupa desbloqueada" : item.kind === "TableAnimation" ? "Animação de mesa desbloqueada" : "Item comprado",
         body:
           item.kind === "Chip"
             ? `${result.quantity ?? quantity} × ${item.name} no seu inventário. Saldo: ${formatBrl(result.balanceCents)}.`
@@ -306,7 +306,9 @@ export default function WalletMarketPage() {
                 ? `${item.name} já está liberada no Poker Party: escolha na aba Vitória do perfil. Saldo: ${formatBrl(result.balanceCents)}.`
                 : item.kind === "Outfit"
                   ? `${item.name} já está liberada no Poker Party: vista na aba Roupas do perfil. Saldo: ${formatBrl(result.balanceCents)}.`
-                  : `${item.name} está no seu inventário. Saldo: ${formatBrl(result.balanceCents)}.`,
+                  : item.kind === "TableAnimation"
+                    ? `${item.name} já está liberada no Poker Party: escolha na aba Animações da mesa do perfil. Saldo: ${formatBrl(result.balanceCents)}.`
+                    : `${item.name} está no seu inventário. Saldo: ${formatBrl(result.balanceCents)}.`,
         tone: "success",
       });
     });
@@ -453,7 +455,8 @@ export default function WalletMarketPage() {
                 const isCharacter = item.kind === "Character";
                 const isVictory = item.kind === "Victory";
                 const isOutfit = item.kind === "Outfit";
-                const alreadyOwned = (isCharacter || isVictory || isOutfit) && item.ownedCount > 0;
+                const isTableAnim = item.kind === "TableAnimation";
+                const alreadyOwned = (isCharacter || isVictory || isOutfit || isTableAnim) && item.ownedCount > 0;
                 const storeQuantity = isChip ? clampQuantity(quantities[key], MAX_CHIP_QUANTITY) : 1;
                 return (
                   <div key={item.slug} className="flex gap-4 rounded-2xl border border-slate-800 bg-[#111827] p-5">
@@ -472,6 +475,11 @@ export default function WalletMarketPage() {
                         {isVictory && (
                           <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold text-amber-300">
                             Animação de vitória
+                          </span>
+                        )}
+                        {isTableAnim && (
+                          <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[10px] font-bold text-sky-300">
+                            Animação de mesa
                           </span>
                         )}
                         {isOutfit && (

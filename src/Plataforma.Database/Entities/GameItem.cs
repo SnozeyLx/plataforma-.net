@@ -30,7 +30,10 @@ public enum GameItemKind
     Victory = 3,
 
     /// <summary>An outfit sold on its own (not bundled with a character); a player only needs one copy.</summary>
-    Outfit = 4
+    Outfit = 4,
+
+    /// <summary>A seated table animation (reaction played at the table between hands); a player only needs one copy.</summary>
+    TableAnimation = 5
 }
 
 /// <summary>

@@ -198,7 +198,7 @@ public sealed class ItemMarketService(
                 item.Kind == GameItemKind.Chip ? $"Compre entre 1 e {MaxQuantityPerOperation} fichas por vez." : "Este item é vendido uma unidade por vez.");
         }
 
-        if (item.Kind is GameItemKind.Character or GameItemKind.Victory or GameItemKind.Outfit
+        if (item.Kind is GameItemKind.Character or GameItemKind.Victory or GameItemKind.Outfit or GameItemKind.TableAnimation
             && await database.UserInventoryItems.AsNoTracking().AnyAsync(copy => copy.UserId == userId && copy.ItemId == item.Id, cancellationToken))
         {
             return ServiceResult<WalletPurchaseResponse>.Fail(
@@ -207,6 +207,7 @@ public sealed class ItemMarketService(
                 {
                     GameItemKind.Character => "Você já tem este personagem.",
                     GameItemKind.Outfit => "Você já tem esta roupa.",
+                    GameItemKind.TableAnimation => "Você já tem esta animação de mesa.",
                     _ => "Você já tem esta animação de vitória.",
                 });
         }

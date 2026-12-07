@@ -479,7 +479,7 @@ export interface AdminWithdrawal {
 }
 
 /** Cosmetic = unique item; Chip = Poker Party chip (fungible, face value in units). */
-export type GameItemKind = "Cosmetic" | "Chip" | "Character" | "Victory" | "Outfit";
+export type GameItemKind = "Cosmetic" | "Chip" | "Character" | "Victory" | "Outfit" | "TableAnimation";
 
 export interface GameItem {
   slug: string;

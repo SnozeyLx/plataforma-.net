@@ -165,7 +165,9 @@ public static class CoopLobbyEndpoints
             request?.Password,
             request?.GameMode ?? "poker",
             request?.AllowBots ?? false,
-            chipTable);
+            chipTable,
+            request?.RoundStake ?? 0,
+            request?.Scenery);
         return result.Status switch
         {
             CoopLobbyOperationStatus.Success => TypedResults.Created(
@@ -448,7 +450,9 @@ public static class CoopLobbyEndpoints
         string? Password = null,
         string? GameMode = "poker",
         bool AllowBots = false,
-        bool ChipTable = false);
+        bool ChipTable = false,
+        long RoundStake = 0,
+        string? Scenery = null);
 
     public sealed record JoinCoopLobbyRequest(string? Role, string? Password = null);
 }

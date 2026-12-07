@@ -13,6 +13,9 @@ public interface ITableGameEngine
 {
     bool IsPersistentWallet { get; }
 
+    /// <summary>Set dressing of the room (sent to clients in every snapshot).</summary>
+    string Scenery { get; set; }
+
     void AddMember(Guid userId, string displayName, bool isSpectator, long startingCoins = 1200);
 
     void RemoveMember(Guid userId);

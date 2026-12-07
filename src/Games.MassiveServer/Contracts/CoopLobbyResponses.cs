@@ -40,7 +40,9 @@ public sealed record CoopLobbySummaryResponse(
     bool AllowBots,
     int SeatedCount = 0,
     int WatchingCount = 0,
-    bool IsChipTable = false);
+    bool IsChipTable = false,
+    long RoundStake = 0,
+    string Scenery = "basement-bar");
 
 public sealed record CoopLobbyMemberResponse(
     string Name,
@@ -63,7 +65,9 @@ public sealed record CoopLobbyResponse(
     bool AllowBots,
     int SeatedCount = 0,
     int WatchingCount = 0,
-    bool IsChipTable = false);
+    bool IsChipTable = false,
+    long RoundStake = 0,
+    string Scenery = "basement-bar");
 
 public sealed record CoopGameModeOptionResponse(
     string Code,

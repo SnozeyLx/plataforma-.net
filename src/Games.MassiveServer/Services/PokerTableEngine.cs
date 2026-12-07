@@ -159,6 +159,41 @@ public sealed class PokerRoomSnapshot
 
     /// <summary>Unanimous vote that turns a bots-allowed table into a coin-backed one.</summary>
     public PokerRankedVoteSnapshot RankedVote { get; init; } = new();
+
+    /// <summary>Set dressing chosen when the room was created (see <see cref="RoomSceneries"/>).</summary>
+    public string Scenery { get; init; } = RoomSceneries.Default;
+
+    /// <summary>ÚLTIMA!: coins each player puts in the pot per round (0 for other modes).</summary>
+    public long RoundStake { get; init; }
+
+    /// <summary>ÚLTIMA!: colour in play (0 vermelho, 1 amarelo, 2 verde, 3 azul; -1 none).</summary>
+    public int ActiveColor { get; init; } = -1;
+
+    /// <summary>ÚLTIMA!: 1 = clockwise, -1 = counter-clockwise.</summary>
+    public int PlayDirection { get; init; } = 1;
+
+    public int DrawPileCount { get; init; }
+
+    /// <summary>ÚLTIMA!: the local player already drew this turn (may play the drawn card or pass).</summary>
+    public bool LocalHasDrawn { get; init; }
+
+    /// <summary>ÚLTIMA!: indices of the local hand that can be played right now.</summary>
+    public int[] LocalPlayableCardIndices { get; init; } = [];
+
+    public long[] StakeOptions { get; init; } = [];
+
+    /// <summary>ÚLTIMA!: unanimous vote to change the per-round stake.</summary>
+    public PokerStakeVoteSnapshot StakeVote { get; init; } = new();
+}
+
+public sealed class PokerStakeVoteSnapshot
+{
+    public bool Available { get; init; }
+    public long ProposedStake { get; init; }
+    public int Votes { get; init; }
+    public int Needed { get; init; }
+    public bool LocalVoted { get; init; }
+    public string[] VoterPlayerIds { get; init; } = [];
 }
 
 public sealed class PokerSeatSnapshot
@@ -270,6 +305,8 @@ public sealed class PokerTableEngine : ITableGameEngine
     public const long ChipMaxBuyIn = 200;
 
     public bool IsPersistentWallet => !_allowBots && !_chipTable;
+
+    public string Scenery { get; set; } = RoomSceneries.Default;
 
     /// <summary>Players bet chip items brought from the inventory (no bots, no coin wallet).</summary>
     public bool IsChipTable => _chipTable;
@@ -1982,6 +2019,7 @@ public sealed class PokerTableEngine : ITableGameEngine
                 localCardsRevealed,
                 _showdownWasUncontested)).ToArray(),
             RankedVote = _ranked.CreateSnapshot(userId, _allowBots, SeatedHumanIds(), BotsSeated()),
+            Scenery = Scenery,
             RoundStats = _lastRoundStats.Select(stat => stat.ToSnapshot(
                 localSeatIndex,
                 localCardsRevealed,

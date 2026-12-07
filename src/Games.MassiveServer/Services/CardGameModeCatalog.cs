@@ -76,13 +76,27 @@ public static class CardGameModeCatalog
         BigBlind: 20,
         AllowsSoloWithHouse: false);
 
+    /// <summary>Poker Party's colour-matching shedding game: 7 cards each, first to empty the hand takes the pot.</summary>
+    public static CardGameModeSpec Ultima { get; } = new(
+        Code: "ultima",
+        DisplayName: "ÚLTIMA!",
+        GameKind: 5,
+        MaxSeats: UltimaTableEngine.MaxSeats,
+        MinPlayersToStart: 2,
+        CenterBoardSlotCount: 1,
+        DefaultBuyIn: UltimaTableEngine.DefaultStake * 15,
+        SmallBlind: UltimaTableEngine.DefaultStake,
+        BigBlind: UltimaTableEngine.DefaultStake,
+        AllowsSoloWithHouse: false);
+
     public static IReadOnlyList<CardGameModeSpec> All { get; } =
     [
         Poker,
         Omaha,
         ShortDeck,
         Blackjack,
-        Truco
+        Truco,
+        Ultima
     ];
 
     public static bool TryNormalize(string? gameMode, out CardGameModeSpec spec)

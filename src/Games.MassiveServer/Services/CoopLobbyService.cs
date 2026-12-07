@@ -26,7 +26,9 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
         string? password = null,
         string? gameMode = "poker",
         bool allowBots = false,
-        bool chipTable = false)
+        bool chipTable = false,
+        long roundStake = 0,
+        string? scenery = null)
     {
         var normalizedLobbyName = NormalizeLobbyName(lobbyName);
         if (normalizedLobbyName is null)
@@ -70,7 +72,9 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
                 passwordHash,
                 now)
             {
-                IsChipTable = chipTable
+                IsChipTable = chipTable,
+                RoundStake = spec.Code == CardGameModeCatalog.Ultima.Code ? UltimaTableEngine.NormalizeStake(roundStake) : 0,
+                Scenery = RoomSceneries.Normalize(scenery)
             };
             lobby.HostUserId = userId;
             lobby.HostName = NormalizePlayerName(playerName);
@@ -231,6 +235,27 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
         }
     }
 
+    public (long RoundStake, string Scenery) GetTableSettings(Guid lobbyId)
+    {
+        lock (_sync)
+        {
+            return _lobbies.TryGetValue(lobbyId, out var lobby)
+                ? (lobby.RoundStake, lobby.Scenery)
+                : (0, RoomSceneries.Default);
+        }
+    }
+
+    public void UpdateRoundStake(Guid lobbyId, long roundStake)
+    {
+        lock (_sync)
+        {
+            if (_lobbies.TryGetValue(lobbyId, out var lobby) && roundStake > 0)
+            {
+                lobby.RoundStake = roundStake;
+            }
+        }
+    }
+
     public bool IsChipTable(Guid lobbyId)
     {
         lock (_sync)
@@ -356,7 +381,9 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
             lobby.AllowBots,
             lobby.SeatedCount,
             CountWatching(lobby),
-            lobby.IsChipTable);
+            lobby.IsChipTable,
+            lobby.RoundStake,
+            lobby.Scenery);
     }
 
     private static CoopLobbyResponse ToResponse(Lobby lobby, Guid viewerUserId)
@@ -389,7 +416,9 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
             lobby.AllowBots,
             lobby.SeatedCount,
             CountWatching(lobby),
-            lobby.IsChipTable);
+            lobby.IsChipTable,
+            lobby.RoundStake,
+            lobby.Scenery);
     }
 
     private static string FormatRole(CoopLobbyRole role) =>
@@ -501,6 +530,8 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
         public bool IsPrivate { get; } = isPrivate;
         public bool AllowBots { get; set; } = allowBots;
         public bool IsChipTable { get; init; }
+        public long RoundStake { get; set; }
+        public string Scenery { get; init; } = RoomSceneries.Default;
         public int SeatedCount { get; set; }
         public int SeatedHumanCount { get; set; }
         public byte[]? PasswordSalt { get; } = passwordSalt;

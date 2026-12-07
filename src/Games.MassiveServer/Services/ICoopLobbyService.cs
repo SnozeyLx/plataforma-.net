@@ -12,7 +12,9 @@ public interface ICoopLobbyService
         string? password = null,
         string? gameMode = "poker",
         bool allowBots = false,
-        bool chipTable = false);
+        bool chipTable = false,
+        long roundStake = 0,
+        string? scenery = null);
 
     IReadOnlyList<CoopLobbySummaryResponse> List();
 
@@ -31,6 +33,12 @@ public interface ICoopLobbyService
 
     /// <summary>Closes the room right away (used when nobody has been connected to its table for a while).</summary>
     bool Close(Guid lobbyId);
+
+    /// <summary>Per-round stake (ÚLTIMA!, 0 otherwise) and set dressing chosen when the room was created.</summary>
+    (long RoundStake, string Scenery) GetTableSettings(Guid lobbyId);
+
+    /// <summary>Publishes a stake the table agreed on (unanimous vote) so the room list shows it.</summary>
+    void UpdateRoundStake(Guid lobbyId, long roundStake);
 
     /// <summary>Whether the room is a chip table (created by staff, chips from the inventory, no bots).</summary>
     bool IsChipTable(Guid lobbyId);

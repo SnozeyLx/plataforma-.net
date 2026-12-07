@@ -689,11 +689,19 @@ public sealed class GameServerHostedService : BackgroundService
         _pendingHandshakeSessions.Remove(session);
         if (IsCardTableGame(session.Connection.GameCode))
         {
-            room.TableEngine ??= CreateTableEngine(
-                session.Connection.MatchId,
-                session.Connection.AllowBots,
-                session.Connection.GameCode,
-                session.Connection.LobbyId is Guid lobbyId && _lobbyService?.IsChipTable(lobbyId) == true);
+            if (room.TableEngine is null)
+            {
+                var settings = session.Connection.LobbyId is Guid settingsLobbyId && _lobbyService is not null
+                    ? _lobbyService.GetTableSettings(settingsLobbyId)
+                    : (RoundStake: 0L, Scenery: RoomSceneries.Default);
+                room.TableEngine = CreateTableEngine(
+                    session.Connection.MatchId,
+                    session.Connection.AllowBots,
+                    session.Connection.GameCode,
+                    session.Connection.LobbyId is Guid lobbyId && _lobbyService?.IsChipTable(lobbyId) == true,
+                    settings.RoundStake);
+                room.TableEngine.Scenery = settings.Scenery;
+            }
             room.TableEngine.AddMember(
                 session.Connection.UserId,
                 session.DisplayName,
@@ -1297,6 +1305,12 @@ public sealed class GameServerHostedService : BackgroundService
                     room.PublishedTableState = state;
                     _lobbyService.UpdateTableState(lobbyId, state.SeatedCount, state.SeatedHumanCount, state.AllowBots);
                 }
+
+                if (engine is IRoundStakeTable staked && room.PublishedRoundStake != staked.RoundStake)
+                {
+                    room.PublishedRoundStake = staked.RoundStake;
+                    _lobbyService.UpdateRoundStake(lobbyId, staked.RoundStake);
+                }
             }
         }
     }
@@ -1530,7 +1544,7 @@ public sealed class GameServerHostedService : BackgroundService
         _logger.LogError("Chip session {SessionId} could not be cashed out now; the platform sweeper will pay it.", sessionId);
     }
 
-    private static ITableGameEngine CreateTableEngine(Guid matchId, bool allowBots, string? gameCode, bool chipTable = false)
+    private static ITableGameEngine CreateTableEngine(Guid matchId, bool allowBots, string? gameCode, bool chipTable = false, long roundStake = 0)
     {
         CardGameModeCatalog.TryNormalize(gameCode, out var spec);
         if (chipTable && spec.GameKind <= CardGameModeCatalog.ShortDeck.GameKind)
@@ -1546,6 +1560,11 @@ public sealed class GameServerHostedService : BackgroundService
         if (spec.Code == CardGameModeCatalog.Truco.Code)
         {
             return new TrucoTableEngine(matchId, allowBots);
+        }
+
+        if (spec.Code == CardGameModeCatalog.Ultima.Code)
+        {
+            return new UltimaTableEngine(matchId, allowBots, roundStake);
         }
 
         return new PokerTableEngine(matchId, allowBots, spec.Code);
@@ -1898,6 +1917,8 @@ public sealed class GameServerHostedService : BackgroundService
         public DateTimeOffset LastChipHeartbeatAt { get; set; } = DateTimeOffset.UtcNow;
 
         public (int SeatedCount, int SeatedHumanCount, bool AllowBots)? PublishedTableState { get; set; }
+
+        public long PublishedRoundStake { get; set; }
 
         public long? EmptySinceMs { get; set; }
 

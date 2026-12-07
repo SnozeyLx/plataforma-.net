@@ -32,6 +32,8 @@ public sealed class BlackjackTableEngine : ITableGameEngine
 
     public bool IsPersistentWallet => !_allowBots;
 
+    public string Scenery { get; set; } = RoomSceneries.Default;
+
     public bool AllowBots => _allowBots;
 
     public int SeatedCount => _seats.Count(seat => seat.Occupied);
@@ -1199,6 +1201,7 @@ public sealed class BlackjackTableEngine : ITableGameEngine
             DeckCommitmentHash = _deckCommitmentHash,
             Seats = seatSnapshots,
             RankedVote = _ranked.CreateSnapshot(userId, _allowBots, SeatedHumanIds(), BotsSeated()),
+            Scenery = Scenery,
             RoundStats = _phase == RoundPhase.Showdown
                 ? _lastRoundStats.Select(stat => new PokerRoundPlayerStat
                 {

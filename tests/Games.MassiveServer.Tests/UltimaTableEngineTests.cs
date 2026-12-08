@@ -50,6 +50,7 @@ public sealed class UltimaTableEngineTests
         engine.AddMember(bruno, "Bruno", isSpectator: false, startingCoins: 2000);
         Assert.IsTrue(engine.HandleCommand(alice, new PokerClientCommand { Type = "sit", SeatIndex = 0 }).StateChanged);
         Assert.IsTrue(engine.HandleCommand(bruno, new PokerClientCommand { Type = "sit", SeatIndex = 1 }).StateChanged);
+        engine.StartIdleTable();
         engine.Tick(1.3f);
 
         var payload = engine.CreateSnapshotMessage(alice);
@@ -150,6 +151,7 @@ public sealed class UltimaTableEngineTests
         Assert.IsFalse(engine.HandleCommand(alice, new PokerClientCommand { Type = "stakevote", TargetAmount = 33 }).StateChanged, "only offered stakes");
 
         engine.HandleCommand(bruno, new PokerClientCommand { Type = "sit", SeatIndex = 1 });
+        engine.StartIdleTable();
         engine.Tick(1.3f);
         Assert.IsTrue(engine.HandleCommand(alice, new PokerClientCommand { Type = "stakevote", TargetAmount = 100 }).StateChanged);
         var pending = ReadMessage(engine.CreateSnapshotMessage(bruno)).Snapshot!.StakeVote;

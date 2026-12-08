@@ -131,6 +131,8 @@ public sealed class PokerRoomSnapshot
     public float TurnSecondsRemaining { get; init; }
     public float TurnTimeLimit { get; init; } = 20f;
     public float ShowdownSecondsRemaining { get; init; }
+    /// <summary>Seconds until the first deal at an idle table (0 = no countdown).</summary>
+    public float StartCountdownSeconds { get; init; }
     public int ReadyPlayersCount { get; init; }
     public int TotalPlayersCount { get; init; }
     public int SpectatorCount { get; init; }
@@ -491,6 +493,7 @@ public sealed class PokerTableEngine : ITableGameEngine
     private string _serverSalt = string.Empty;
     private string _deckCommitmentHash = string.Empty;
     private string _dealerMessage = "Aguarde outro player entrar...";
+    private readonly TableStartCountdown _startCountdown = new();
     private string _winnerSummary = string.Empty;
     private PokerStreet _street = PokerStreet.WaitingForPlayers;
 
@@ -661,6 +664,13 @@ public sealed class PokerTableEngine : ITableGameEngine
             }
         }
 
+        if (_street == PokerStreet.WaitingForPlayers)
+        {
+            var playable = CountEligiblePlayersForNewHand() >= 2;
+            return _startCountdown.Advance(playable, TableStartCountdown.RosterOf(_seats.Select(seat => seat.Occupied)),
+                deltaSeconds, "Aguarde outro player entrar...", ref _dealerMessage, BeginHandIfReady) | changed;
+        }
+
         if (_street == PokerStreet.ShufflingAndDealing)
         {
             _phaseTimer -= deltaSeconds;
@@ -825,13 +835,7 @@ public sealed class PokerTableEngine : ITableGameEngine
         seat.LastActionLabel = seat.WaitingForNextHand ? "Aguarda próx. rodada" : "Sentou";
         member.SeatIndex = seatIndex;
 
-        if (_street == PokerStreet.WaitingForPlayers)
-        {
-            _dealerMessage = CountEligiblePlayersForNewHand() >= 2
-                ? "Jogadores prontos! Preparando baralho..."
-                : "Aguarde outro player entrar...";
-            BeginHandIfReady();
-        }
+        // an idle table starts after the countdown (Tick)
     }
 
     private PokerCommandResult ToggleShowdownReveal(Member member, bool reveal)
@@ -940,10 +944,6 @@ public sealed class PokerTableEngine : ITableGameEngine
         seat.HasFolded = seat.WaitingForNextHand;
         seat.IsReadyForNextRound = true;
         seat.LastActionLabel = seat.WaitingForNextHand ? "Aguarda próx. rodada" : "Entrou";
-        if (_street == PokerStreet.WaitingForPlayers)
-        {
-            BeginHandIfReady();
-        }
 
         return new PokerCommandResult(true);
     }
@@ -1278,8 +1278,7 @@ public sealed class PokerTableEngine : ITableGameEngine
         _dealtDeckIndices.Clear();
         _handId = string.Empty;
         _deckCommitmentHash = string.Empty;
-        _dealerMessage = "Aguarde outro player entrar...";
-        BeginHandIfReady();
+        _dealerMessage = "Aguarde outro player entrar..."; // the countdown restarts in Tick
     }
 
     private void AssignDealerAndBlinds()
@@ -1884,10 +1883,6 @@ public sealed class PokerTableEngine : ITableGameEngine
         {
             ResolveSingleSurvivorWin();
         }
-        else if (_street == PokerStreet.WaitingForPlayers)
-        {
-            BeginHandIfReady();
-        }
 
         RecordWalletSettlements();
     }
@@ -2019,6 +2014,7 @@ public sealed class PokerTableEngine : ITableGameEngine
             LocalDisconnectGraceRemaining = localSeat?.DisconnectGraceRemaining ?? 0,
             TurnSecondsRemaining = _turnSeat >= 0 ? _turnSecondsRemaining : 0,
             ShowdownSecondsRemaining = _showdownSecondsRemaining,
+            StartCountdownSeconds = _startCountdown.Remaining,
             ReadyPlayersCount = _seats.Count(seat => RequiresReadyConfirmation(seat) && seat.IsReadyForNextRound),
             TotalPlayersCount = _seats.Count(RequiresReadyConfirmation),
             SpectatorCount = _members.Values.Count(memberInfo => memberInfo.IsConnected && memberInfo.IsSpectator),

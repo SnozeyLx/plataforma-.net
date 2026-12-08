@@ -101,6 +101,7 @@ public sealed class ChipTableEngineTests
         engine.AddMember(bia, "Bia", isSpectator: false);
         Assert.IsTrue(engine.SeatWithChips(ana, 0, anaSession, anaUnits, null, null));
         Assert.IsTrue(engine.SeatWithChips(bia, 1, biaSession, biaUnits, null, null));
+        engine.StartIdleTable();
         engine.Tick(1.3f);
         return (engine, ana, bia, anaSession, biaSession);
     }

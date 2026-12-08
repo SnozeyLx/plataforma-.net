@@ -55,6 +55,7 @@ public sealed class BuracoTableEngineTests
         engine.AddMember(bruno, "Bruno", isSpectator: false, startingCoins: 2000);
         engine.HandleCommand(alice, new PokerClientCommand { Type = "sit", SeatIndex = 0 });
         engine.HandleCommand(bruno, new PokerClientCommand { Type = "sit", SeatIndex = 1 });
+        engine.StartIdleTable();
         engine.Tick(1.5f);
 
         var message = ReadMessage(engine.CreateSnapshotMessage(alice));
@@ -139,6 +140,7 @@ public sealed class BuracoTableEngineTests
         engine.AddMember(human, "Humano", isSpectator: false, startingCoins: 1200);
         engine.HandleCommand(human, new PokerClientCommand { Type = "sit", SeatIndex = 0 });
         engine.HandleCommand(human, new PokerClientCommand { Type = "addbot" });
+        engine.StartIdleTable();
         engine.Tick(1.5f);
         Assert.AreEqual(2, ReadMessage(engine.CreateSnapshotMessage(human)).Snapshot!.Street, "1x1 starts");
 

@@ -188,6 +188,7 @@ public sealed class BuracoTableEngine : ITableGameEngine, IRoundStakeTable
     private string _serverSalt = string.Empty;
     private string _deckCommitmentHash = string.Empty;
     private string _dealerMessage = "Aguardando jogadores para a primeira rodada de Buraco...";
+    private readonly TableStartCountdown _startCountdown = new();
     private string _winnerSummary = string.Empty;
     private RoundPhase _phase = RoundPhase.WaitingForPlayers;
 
@@ -446,6 +447,11 @@ public sealed class BuracoTableEngine : ITableGameEngine, IRoundStakeTable
             case RoundPhase.Playing:
                 break;
 
+            case RoundPhase.WaitingForPlayers:
+                var playable = TeamsReady(out var waiting);
+                return _startCountdown.Advance(playable, TableStartCountdown.RosterOf(_seats.Select(seat => seat.Occupied)),
+                    deltaSeconds, waiting, ref _dealerMessage, BeginRoundIfReady) | changed;
+
             default:
                 return changed;
         }
@@ -527,8 +533,7 @@ public sealed class BuracoTableEngine : ITableGameEngine, IRoundStakeTable
             stack: buyIn,
             waitingForNextHand: _phase != RoundPhase.WaitingForPlayers);
 
-        BeginRoundIfReady();
-        return new PokerCommandResult(true);
+        return new PokerCommandResult(true); // an idle table starts after the countdown (Tick)
     }
 
     /// <summary>Fills the team with fewer players first, so 1x1 and 2x2 come together naturally.</summary>
@@ -585,8 +590,7 @@ public sealed class BuracoTableEngine : ITableGameEngine, IRoundStakeTable
             stack: DefaultBuyIn,
             waitingForNextHand: _phase != RoundPhase.WaitingForPlayers);
 
-        BeginRoundIfReady();
-        return new PokerCommandResult(true);
+        return new PokerCommandResult(true); // an idle table starts after the countdown (Tick)
     }
 
     private PokerCommandResult RemoveBot(int requestedSeatIndex)
@@ -1486,6 +1490,7 @@ public sealed class BuracoTableEngine : ITableGameEngine, IRoundStakeTable
             TurnSecondsRemaining = _turnSeat >= 0 ? _turnSecondsRemaining : 0,
             TurnTimeLimit = TurnTimeLimitSeconds,
             ShowdownSecondsRemaining = _showdownSecondsRemaining,
+            StartCountdownSeconds = _startCountdown.Remaining,
             ReadyPlayersCount = _seats.Count(seat => seat.Occupied && !seat.IsBot && !seat.IsDisconnected && seat.IsReadyForNextRound),
             TotalPlayersCount = _seats.Count(seat => seat.Occupied && !seat.IsBot && !seat.IsDisconnected),
             SpectatorCount = _members.Values.Count(candidate => candidate.IsConnected && candidate.IsSpectator),

@@ -38,6 +38,7 @@ public sealed class PokerTableEngineTests
             }).StateChanged);
         }
 
+        engine.StartIdleTable();
         engine.Tick(1.3f);
 
         var firstPayload = engine.CreateSnapshotMessage(firstPlayer);
@@ -125,6 +126,7 @@ public sealed class PokerTableEngineTests
             });
         }
 
+        engine.StartIdleTable();
         engine.Tick(1.3f);
         var sequences = players.ToDictionary(player => player, _ => 0);
         var snapshot = ReadMessage(engine.CreateSnapshotMessage(players[0])).Snapshot!;
@@ -197,6 +199,7 @@ public sealed class PokerTableEngineTests
         engine.AddMember(otherPlayer, "Other", isSpectator: false);
         engine.HandleCommand(player, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 300 });
         engine.HandleCommand(otherPlayer, new PokerClientCommand { Type = "sit", SeatIndex = 1, BuyInAmount = 300 });
+        engine.StartIdleTable();
         engine.Tick(1.3f);
 
         var activeSnapshot = ReadMessage(engine.CreateSnapshotMessage(player)).Snapshot!;
@@ -239,6 +242,7 @@ public sealed class PokerTableEngineTests
             });
         }
 
+        engine.StartIdleTable();
         engine.Tick(1.3f);
         var firstTurn = ReadMessage(engine.CreateSnapshotMessage(players[0])).Snapshot!;
         var firstActor = players[firstTurn.TurnSeat];
@@ -289,6 +293,7 @@ public sealed class PokerTableEngineTests
             Type = "addBot",
             BuyInAmount = 300
         });
+        engine.StartIdleTable();
         engine.Tick(1.3f);
 
         var preflop = ReadMessage(engine.CreateSnapshotMessage(player)).Snapshot!;
@@ -394,6 +399,7 @@ public sealed class PokerTableEngineTests
 
         engine.HandleCommand(p1, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 300 });
         engine.HandleCommand(p2, new PokerClientCommand { Type = "sit", SeatIndex = 1, BuyInAmount = 300 });
+        engine.StartIdleTable();
         engine.Tick(1.3f);
 
         var snap = ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!;

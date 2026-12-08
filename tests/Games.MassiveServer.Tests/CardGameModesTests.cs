@@ -21,6 +21,7 @@ public sealed class CardGameModesTests
         Assert.IsTrue(engine.HandleCommand(p1, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 300 }).StateChanged);
         Assert.IsTrue(engine.HandleCommand(p1, new PokerClientCommand { Type = "addbot", BuyInAmount = 300 }).StateChanged);
 
+        engine.StartIdleTable();
         engine.Tick(1.4f);
 
         var payload = engine.CreateSnapshotMessage(p1);
@@ -67,6 +68,7 @@ public sealed class CardGameModesTests
         Assert.IsTrue(engine.HandleCommand(p1, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 300 }).StateChanged);
         Assert.IsTrue(engine.HandleCommand(p2, new PokerClientCommand { Type = "sit", SeatIndex = 1, BuyInAmount = 300 }).StateChanged);
 
+        engine.StartIdleTable();
         engine.Tick(1.4f);
 
         var snap1 = ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!;
@@ -200,6 +202,7 @@ public sealed class CardGameModesTests
         Assert.IsTrue(engine.HandleCommand(p1, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 300 }).StateChanged);
         Assert.IsTrue(engine.HandleCommand(p2, new PokerClientCommand { Type = "sit", SeatIndex = 1, BuyInAmount = 300 }).StateChanged);
 
+        engine.StartIdleTable();
         engine.Tick(1.2f);
 
         var snap = ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!;
@@ -364,13 +367,54 @@ public sealed class CardGameModesTests
         engine.HandleCommand(p1, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 300 });
         engine.HandleCommand(p2, new PokerClientCommand { Type = "sit", SeatIndex = 2, BuyInAmount = 300 });
         engine.HandleCommand(p1, new PokerClientCommand { Type = "addbot", BuyInAmount = 300 });
+        engine.Tick(TableTestSupport.StartCountdownSeconds + 1f);
 
         var unbalanced = ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!;
         Assert.AreEqual(0, unbalanced.Street, "2x1 must not start.");
+        Assert.AreEqual(0f, unbalanced.StartCountdownSeconds, "no countdown while unbalanced");
         StringAssert.Contains(unbalanced.DealerMessage, "desequilibrados");
 
         engine.HandleCommand(p1, new PokerClientCommand { Type = "addbot", BuyInAmount = 300 });
-        Assert.AreEqual(1, ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!.Street, "2x2 starts shuffling.");
+        engine.Tick(0.01f);
+        var counting = ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!;
+        Assert.AreEqual(0, counting.Street, "2x2 gives everyone a few seconds before the first deal.");
+        Assert.IsGreaterThan(0f, counting.StartCountdownSeconds);
+        StringAssert.Contains(counting.DealerMessage, "começa em");
+
+        engine.Tick(TableTestSupport.StartCountdownSeconds + 0.01f);
+        Assert.AreEqual(1, ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!.Street, "then it starts shuffling.");
+    }
+
+    [TestMethod]
+    public void IdleTable_CountdownRestartsWhenSomeoneJoinsOrLeaves_AndIsSkippedBetweenRounds()
+    {
+        var engine = new PokerTableEngine(Guid.NewGuid(), allowBots: true);
+        var p1 = Guid.NewGuid();
+        engine.AddMember(p1, "Alice", isSpectator: false, startingCoins: 1200);
+        engine.HandleCommand(p1, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 300 });
+        engine.HandleCommand(p1, new PokerClientCommand { Type = "addbot", BuyInAmount = 300 });
+        engine.Tick(0.01f);
+        engine.Tick(3f);
+        Assert.AreEqual(0, Snapshot().Street);
+
+        // a third player 3 s in: the countdown starts over
+        engine.HandleCommand(p1, new PokerClientCommand { Type = "addbot", BuyInAmount = 300 });
+        engine.Tick(3f);
+        Assert.AreEqual(0, Snapshot().Street, "restarted, not 6 s in");
+        Assert.IsGreaterThan(4f, Snapshot().StartCountdownSeconds);
+
+        // back to one player: no countdown at all
+        engine.HandleCommand(p1, new PokerClientCommand { Type = "removebot", SeatIndex = 1 });
+        engine.HandleCommand(p1, new PokerClientCommand { Type = "removebot", SeatIndex = 2 });
+        engine.Tick(10f);
+        Assert.AreEqual(0, Snapshot().Street);
+        Assert.AreEqual(0f, Snapshot().StartCountdownSeconds);
+
+        engine.HandleCommand(p1, new PokerClientCommand { Type = "addbot", BuyInAmount = 300 });
+        engine.StartIdleTable();
+        Assert.AreEqual(1, Snapshot().Street, "the first deal after the countdown");
+
+        PokerRoomSnapshot Snapshot() => ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!;
     }
 
     [TestMethod]
@@ -384,6 +428,7 @@ public sealed class CardGameModesTests
             engine.HandleCommand(players[i], new PokerClientCommand { Type = "sit", SeatIndex = i, BuyInAmount = 300 });
         }
 
+        engine.StartIdleTable();
         engine.Tick(1.2f);
         var snap = ReadMessage(engine.CreateSnapshotMessage(players[0])).Snapshot!;
         var leaver = snap.TurnSeat;
@@ -407,6 +452,7 @@ public sealed class CardGameModesTests
         engine.AddMember(deep, "Deep", isSpectator: false, startingCoins: 1200);
         engine.HandleCommand(shorty, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 30 });
         engine.HandleCommand(deep, new PokerClientCommand { Type = "sit", SeatIndex = 1, BuyInAmount = 300 });
+        engine.StartIdleTable();
         engine.Tick(1.4f);
 
         var snap = ReadMessage(engine.CreateSnapshotMessage(shorty)).Snapshot!;
@@ -436,6 +482,7 @@ public sealed class CardGameModesTests
         engine.AddMember(p2, "Bob", isSpectator: false, startingCoins: 1200);
         engine.HandleCommand(p1, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 300 });
         engine.HandleCommand(p2, new PokerClientCommand { Type = "sit", SeatIndex = 1, BuyInAmount = 300 });
+        engine.StartIdleTable();
         engine.Tick(1.4f);
 
         var snap = ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!;

@@ -171,6 +171,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
     private string _serverSalt = string.Empty;
     private string _deckCommitmentHash = string.Empty;
     private string _dealerMessage = "Aguardando Time A (assentos 1/3) e Time B (assentos 2/4)...";
+    private readonly TableStartCountdown _startCountdown = new();
     private string _winnerSummary = string.Empty;
     private RoundPhase _phase = RoundPhase.WaitingForPlayers;
 
@@ -305,6 +306,13 @@ public sealed class TrucoTableEngine : ITableGameEngine
             }
         }
 
+        if (_phase == RoundPhase.WaitingForPlayers)
+        {
+            var playable = TeamsReady(out var waiting);
+            return _startCountdown.Advance(playable, TableStartCountdown.RosterOf(_seats.Select(seat => seat.Occupied)),
+                deltaSeconds, waiting, ref _dealerMessage, BeginHandIfReady) | changed;
+        }
+
         if (_phase == RoundPhase.ShufflingAndDealing)
         {
             _phaseTimer = Math.Max(0f, _phaseTimer - deltaSeconds);
@@ -429,8 +437,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
             stack: buyIn,
             waitingForNextHand: _phase != RoundPhase.WaitingForPlayers);
 
-        BeginHandIfReady();
-        return new PokerCommandResult(true);
+        return new PokerCommandResult(true); // an idle table starts after the countdown (Tick)
     }
 
     private PokerCommandResult Stand(TableMemberState member)
@@ -482,8 +489,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
             stack: stack,
             waitingForNextHand: _phase != RoundPhase.WaitingForPlayers);
 
-        BeginHandIfReady();
-        return new PokerCommandResult(true);
+        return new PokerCommandResult(true); // an idle table starts after the countdown (Tick)
     }
 
     private PokerCommandResult RemoveBot(int requestedSeatIndex)
@@ -604,6 +610,19 @@ public sealed class TrucoTableEngine : ITableGameEngine
         }));
     }
 
+    /// <summary>Truco is 1x1 or 2x2 only; a 2x1 table waits for the missing partner (or a bot).</summary>
+    private bool TeamsReady(out string waitingMessage)
+    {
+        var teamACount = _seats.Count(seat => seat.TeamIndex == 0 && seat.Occupied && seat.Stack >= BaseAntePerPoint);
+        var teamBCount = _seats.Count(seat => seat.TeamIndex == 1 && seat.Occupied && seat.Stack >= BaseAntePerPoint);
+        waitingMessage = teamACount == 0 || teamBCount == 0
+            ? string.Empty
+            : teamACount != teamBCount
+                ? "Times desequilibrados (" + teamACount + "x" + teamBCount + "). Aguarde mais um jogador ou adicione um bot."
+                : string.Empty;
+        return teamACount > 0 && teamACount == teamBCount;
+    }
+
     private void BeginHandIfReady()
     {
         if (_phase != RoundPhase.WaitingForPlayers)
@@ -611,17 +630,9 @@ public sealed class TrucoTableEngine : ITableGameEngine
             return;
         }
 
-        var teamACount = _seats.Count(seat => seat.TeamIndex == 0 && seat.Occupied && seat.Stack >= BaseAntePerPoint);
-        var teamBCount = _seats.Count(seat => seat.TeamIndex == 1 && seat.Occupied && seat.Stack >= BaseAntePerPoint);
-        if (teamACount == 0 || teamBCount == 0)
+        if (!TeamsReady(out var waiting))
         {
-            return;
-        }
-
-        if (teamACount != teamBCount)
-        {
-            // Truco is 1x1 or 2x2 only; a 2x1 table waits for the missing partner (or a bot).
-            _dealerMessage = "Times desequilibrados (" + teamACount + "x" + teamBCount + "). Aguarde mais um jogador ou adicione um bot.";
+            if (waiting.Length > 0) _dealerMessage = waiting;
             return;
         }
 
@@ -1465,6 +1476,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
             LocalDisconnectGraceRemaining = localSeat?.DisconnectGraceRemaining ?? 0,
             TurnSecondsRemaining = _turnSeat >= 0 ? _turnSecondsRemaining : 0,
             ShowdownSecondsRemaining = _showdownSecondsRemaining,
+            StartCountdownSeconds = _startCountdown.Remaining,
             ReadyPlayersCount = _seats.Count(seat => seat.Occupied && !seat.IsBot && !seat.IsDisconnected && seat.IsReadyForNextRound),
             TotalPlayersCount = _seats.Count(seat => seat.Occupied && !seat.IsBot && !seat.IsDisconnected),
             SpectatorCount = _members.Values.Count(candidate => candidate.IsConnected && candidate.IsSpectator),

@@ -69,6 +69,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
     private string _serverSalt = string.Empty;
     private string _deckCommitmentHash = string.Empty;
     private string _dealerMessage = "Aguardando jogadores para a primeira rodada de ÚLTIMA!...";
+    private readonly TableStartCountdown _startCountdown = new();
     private string _winnerSummary = string.Empty;
     private RoundPhase _phase = RoundPhase.WaitingForPlayers;
 
@@ -393,6 +394,11 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
             case RoundPhase.Playing:
                 break;
 
+            case RoundPhase.WaitingForPlayers:
+                var playable = CanStart(out var waiting);
+                return _startCountdown.Advance(playable, TableStartCountdown.RosterOf(_seats.Select(seat => seat.Occupied)),
+                    deltaSeconds, waiting, ref _dealerMessage, BeginRoundIfReady) | changed;
+
             default:
                 return changed;
         }
@@ -480,8 +486,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
             stack: buyIn,
             waitingForNextHand: _phase != RoundPhase.WaitingForPlayers);
 
-        BeginRoundIfReady();
-        return new PokerCommandResult(true);
+        return new PokerCommandResult(true); // an idle table starts after the countdown (Tick)
     }
 
     private PokerCommandResult Stand(TableMemberState member)
@@ -528,8 +533,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
             stack: DefaultBuyIn,
             waitingForNextHand: _phase != RoundPhase.WaitingForPlayers);
 
-        BeginRoundIfReady();
-        return new PokerCommandResult(true);
+        return new PokerCommandResult(true); // an idle table starts after the countdown (Tick)
     }
 
     private PokerCommandResult RemoveBot(int requestedSeatIndex)
@@ -644,6 +648,18 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
 
     // ------------------------------------------------------------------ round flow
 
+    /// <summary>Two or more seated players able to pay the round's stake.</summary>
+    private bool CanStart(out string waitingMessage)
+    {
+        var ready = _seats.Count(seat => seat.Occupied && seat.Stack >= _stakeVote.Stake);
+        waitingMessage = ready >= 2
+            ? string.Empty
+            : CountOccupiedSeats() < 2
+                ? "Aguardando mais um jogador para começar o ÚLTIMA!..."
+                : "Falta saldo para a rodada de " + _stakeVote.Stake + ".";
+        return ready >= 2;
+    }
+
     private void BeginRoundIfReady()
     {
         if (_phase != RoundPhase.WaitingForPlayers)
@@ -652,12 +668,9 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
         }
 
         SyncStakeVote();
-        var ready = _seats.Count(seat => seat.Occupied && seat.Stack >= _stakeVote.Stake);
-        if (ready < 2)
+        if (!CanStart(out var waiting))
         {
-            _dealerMessage = CountOccupiedSeats() < 2
-                ? "Aguardando mais um jogador para começar o ÚLTIMA!..."
-                : "Falta saldo para a rodada de " + _stakeVote.Stake + ".";
+            _dealerMessage = waiting;
             return;
         }
 
@@ -1250,6 +1263,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
             TurnSecondsRemaining = _turnSeat >= 0 ? _turnSecondsRemaining : 0,
             TurnTimeLimit = TurnTimeLimitSeconds,
             ShowdownSecondsRemaining = _showdownSecondsRemaining,
+            StartCountdownSeconds = _startCountdown.Remaining,
             ReadyPlayersCount = _seats.Count(seat => seat.Occupied && !seat.IsBot && !seat.IsDisconnected && seat.IsReadyForNextRound),
             TotalPlayersCount = _seats.Count(seat => seat.Occupied && !seat.IsBot && !seat.IsDisconnected),
             SpectatorCount = _members.Values.Count(candidate => candidate.IsConnected && candidate.IsSpectator),

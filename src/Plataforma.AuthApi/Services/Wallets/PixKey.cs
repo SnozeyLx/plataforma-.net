@@ -34,7 +34,7 @@ public static class PixKey
         return type switch
         {
             "CPF" => IsValidCpf(digits) ? (digits, type, null) : (null, null, "CPF inválido."),
-            "CNPJ" => IsValidCnpj(digits) ? (digits, type, null) : (null, null, "CNPJ inválido."),
+            "CNPJ" => NormalizeCnpj(key) is { } cnpj ? (cnpj, type, null) : (null, null, "CNPJ inválido."),
             "EMAIL" => IsValidEmail(key) ? (key.ToLowerInvariant(), type, null) : (null, null, "E-mail inválido."),
             "PHONE" => NormalizePhone(digits) is { } phone ? (phone, type, null) : (null, null, "Telefone inválido. Use DDD e número, ex.: 11912345678."),
             _ => Guid.TryParse(key, out var random) ? (random.ToString("D"), type, null) : (null, null, "Chave aleatória inválida.")
@@ -98,9 +98,23 @@ public static class PixKey
         }
     }
 
+    /// <summary>
+    /// Keeps letters and digits, upper-cased. Since July 2026 the Receita Federal also issues alphanumeric CNPJs:
+    /// the first 12 characters may be A-Z or 0-9, the two check digits stay numeric. Numeric CNPJs are unchanged.
+    /// </summary>
+    private static string? NormalizeCnpj(string key)
+    {
+        var cnpj = new string(key.Where(char.IsAsciiLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+        return IsValidCnpj(cnpj) ? cnpj : null;
+    }
+
     private static bool IsValidCnpj(string cnpj)
     {
-        if (cnpj.Length != 14 || cnpj.Distinct().Count() == 1)
+        if (cnpj.Length != 14
+            || !cnpj[..12].All(c => char.IsAsciiDigit(c) || char.IsAsciiLetterUpper(c))
+            || !char.IsAsciiDigit(cnpj[12])
+            || !char.IsAsciiDigit(cnpj[13])
+            || cnpj.Distinct().Count() == 1)
         {
             return false;
         }
@@ -114,6 +128,7 @@ public static class PixKey
             var sum = 0;
             for (var i = 0; i < weights.Length; i++)
             {
+                // Official rule: each character is worth its ASCII code minus 48 ('0'-'9' = 0-9, 'A' = 17, 'Z' = 42).
                 sum += (value[i] - '0') * weights[i];
             }
 

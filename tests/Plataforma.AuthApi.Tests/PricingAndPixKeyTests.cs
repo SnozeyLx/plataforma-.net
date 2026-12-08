@@ -32,6 +32,8 @@ public sealed class PricingAndPixKeyTests
     [TestMethod]
     [DataRow("CPF", "123.456.789-09", "12345678909")]
     [DataRow("CNPJ", "11.222.333/0001-81", "11222333000181")]
+    [DataRow("CNPJ", "12.ABC.345/01DE-35", "12ABC34501DE35")] // alphanumeric (Receita example)
+    [DataRow("CNPJ", "12.abc.345/01de-35", "12ABC34501DE35")]
     [DataRow("EMAIL", " Jogador@Example.com ", "jogador@example.com")]
     [DataRow("PHONE", "(11) 91234-5678", "+5511912345678")]
     [DataRow("PHONE", "+55 11 91234-5678", "+5511912345678")]
@@ -48,6 +50,8 @@ public sealed class PricingAndPixKeyTests
     [DataRow("CPF", "123.456.789-00")]
     [DataRow("CPF", "111.111.111-11")]
     [DataRow("CNPJ", "11.222.333/0001-80")]
+    [DataRow("CNPJ", "12.ABC.345/01DE-36")]
+    [DataRow("CNPJ", "12.ABC.345/01DE-3A")]
     [DataRow("EMAIL", "sem-arroba")]
     [DataRow("PHONE", "123")]
     [DataRow("RANDOM", "não-é-uuid")]

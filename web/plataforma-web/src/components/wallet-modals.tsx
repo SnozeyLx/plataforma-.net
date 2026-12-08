@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { usePlatform } from "@/components/platform-provider";
 import { apiFetch } from "@/lib/platform-api";
+import { centsToBrlInput, maskBrlAmount, maskPixKey, validatePixKey } from "@/lib/input-masks";
 import type {
   GameItemHistory,
   MarketListing,
@@ -23,6 +24,25 @@ import {
 
 const inputClass =
   "w-full rounded-xl border border-slate-700 bg-[#0f1625] px-3 py-2.5 text-sm text-slate-100 outline-none focus:border-sky-400";
+/** Money field filled from the cents, as in bank apps ("5000" shows 50,00), with a fixed R$ prefix. */
+function BrlAmountInput({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <div className="relative">
+      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-400">R$</span>
+      <input
+        inputMode="numeric"
+        placeholder="0,00"
+        value={value}
+        onChange={(event) => onChange(maskBrlAmount(event.target.value))}
+        // Select the prefilled value on focus, so typing "25,00" replaces it instead of appending to it.
+        onFocus={(event) => event.currentTarget.select()}
+        className={`${inputClass} pl-10 text-right font-mono-num`}
+        autoComplete="off"
+      />
+    </div>
+  );
+}
+
 const primaryButton =
   "rounded-xl bg-orange-500 px-5 py-2 text-xs font-extrabold text-slate-950 hover:bg-orange-400 disabled:opacity-50";
 const secondaryButton =
@@ -113,8 +133,8 @@ export function DepositModal() {
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     const cents = parseBrlToCents(amountText);
-    if (cents === null || !summary) {
-      setErrorMsg("Informe um valor válido, por exemplo 50,00.");
+    if (cents === null || cents === 0 || !summary) {
+      setErrorMsg("Informe o valor da recarga, por exemplo 50,00.");
       return;
     }
     if (cents < summary.limits.minDepositCents || cents > summary.limits.maxDepositCents) {
@@ -226,20 +246,15 @@ export function DepositModal() {
       ) : (
         <>
           <label className="block space-y-1.5 text-xs text-slate-300">
-            <span>Valor da recarga (R$)</span>
-            <input
-              inputMode="decimal"
-              value={amountText}
-              onChange={(event) => setAmountText(event.target.value)}
-              className={inputClass}
-            />
+            <span>Valor da recarga</span>
+            <BrlAmountInput value={amountText} onChange={setAmountText} />
           </label>
           <div className="flex gap-2">
             {quickValues.map((cents) => (
               <button
                 key={cents}
                 type="button"
-                onClick={() => setAmountText((cents / 100).toFixed(2).replace(".", ","))}
+                onClick={() => setAmountText(centsToBrlInput(cents))}
                 className="flex-1 rounded-xl border border-slate-700 bg-[#162033] py-2 text-xs font-bold text-slate-200 hover:border-sky-400"
               >
                 {formatBrl(cents)}
@@ -268,12 +283,18 @@ export function DepositModal() {
 
 // ---------------------------------------------------------------- Withdrawal
 
-const pixKeyTypes: { id: PixKeyType; label: string; placeholder: string }[] = [
-  { id: "CPF", label: "CPF", placeholder: "000.000.000-00" },
-  { id: "EMAIL", label: "E-mail", placeholder: "voce@exemplo.com" },
-  { id: "PHONE", label: "Celular", placeholder: "(11) 91234-5678" },
-  { id: "RANDOM", label: "Aleatória", placeholder: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" },
-  { id: "CNPJ", label: "CNPJ", placeholder: "00.000.000/0000-00" },
+const pixKeyTypes: {
+  id: PixKeyType;
+  label: string;
+  placeholder: string;
+  inputMode: "numeric" | "tel" | "email" | "text";
+}[] = [
+  { id: "CPF", label: "CPF", placeholder: "000.000.000-00", inputMode: "numeric" },
+  { id: "EMAIL", label: "E-mail", placeholder: "voce@exemplo.com", inputMode: "email" },
+  { id: "PHONE", label: "Celular", placeholder: "(11) 91234-5678", inputMode: "tel" },
+  { id: "RANDOM", label: "Aleatória", placeholder: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx", inputMode: "text" },
+  // Text keyboard: CNPJs issued since July 2026 can contain letters.
+  { id: "CNPJ", label: "CNPJ", placeholder: "00.000.000/0000-00", inputMode: "text" },
 ];
 
 export function WithdrawModal() {
@@ -308,9 +329,14 @@ export function WithdrawModal() {
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     if (!summary) return;
+    const keyError = validatePixKey(keyType, pixKey);
+    if (keyError) {
+      setErrorMsg(keyError);
+      return;
+    }
     const cents = parseBrlToCents(amountText);
-    if (cents === null) {
-      setErrorMsg("Informe um valor válido, por exemplo 50,00.");
+    if (cents === null || cents === 0) {
+      setErrorMsg("Informe o valor do saque, por exemplo 50,00.");
       return;
     }
     if (cents > summary.balanceCents) {
@@ -347,6 +373,7 @@ export function WithdrawModal() {
     }
   }
 
+  const selectedKeyType = pixKeyTypes.find((type) => type.id === keyType) ?? pixKeyTypes[0];
   const unavailable = summary !== null && !summary.limits.withdrawalsEnabled;
   const needsTwoFactorSetup = requiresTwoFactor && twoFactorEnabled === false;
   const checkingTwoFactor = requiresTwoFactor && twoFactorEnabled === null;
@@ -384,7 +411,13 @@ export function WithdrawModal() {
               <button
                 key={type.id}
                 type="button"
-                onClick={() => setKeyType(type.id)}
+                onClick={() => {
+                  if (type.id === keyType) return;
+                  setKeyType(type.id);
+                  // Each type has its own format: a CPF typed under "Celular" would only confuse.
+                  setPixKey("");
+                  setErrorMsg("");
+                }}
                 className={`rounded-lg border py-2 ${
                   keyType === type.id ? "border-sky-400 bg-sky-400/15 text-sky-300" : "border-slate-700 bg-[#162033] text-slate-300"
                 }`}
@@ -397,15 +430,19 @@ export function WithdrawModal() {
             <span>Chave Pix (precisa estar no seu nome)</span>
             <input
               value={pixKey}
-              onChange={(event) => setPixKey(event.target.value)}
-              placeholder={pixKeyTypes.find((type) => type.id === keyType)?.placeholder}
-              className={inputClass}
+              onChange={(event) => setPixKey(maskPixKey(keyType, event.target.value))}
+              placeholder={selectedKeyType.placeholder}
+              inputMode={selectedKeyType.inputMode}
+              className={`${inputClass} ${keyType === "EMAIL" ? "" : "font-mono-num"}`}
               autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
             />
           </label>
           <label className="block space-y-1.5 text-xs text-slate-300">
-            <span>Valor (R$)</span>
-            <input inputMode="decimal" value={amountText} onChange={(event) => setAmountText(event.target.value)} className={inputClass} />
+            <span>Valor</span>
+            <BrlAmountInput value={amountText} onChange={setAmountText} />
           </label>
           {requiresTwoFactor && (
             <label className="block space-y-1.5 text-xs text-slate-300">

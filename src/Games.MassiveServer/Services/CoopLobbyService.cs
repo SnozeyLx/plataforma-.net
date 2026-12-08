@@ -73,7 +73,9 @@ public sealed class CoopLobbyService(TimeProvider timeProvider) : ICoopLobbyServ
                 now)
             {
                 IsChipTable = chipTable,
-                RoundStake = spec.Code == CardGameModeCatalog.Ultima.Code ? UltimaTableEngine.NormalizeStake(roundStake) : 0,
+                RoundStake = spec.Code == CardGameModeCatalog.Ultima.Code ? UltimaTableEngine.NormalizeStake(roundStake)
+                    : spec.Code == CardGameModeCatalog.Buraco.Code ? BuracoTableEngine.NormalizeStake(roundStake)
+                    : 0,
                 Scenery = RoomSceneries.Normalize(scenery)
             };
             lobby.HostUserId = userId;

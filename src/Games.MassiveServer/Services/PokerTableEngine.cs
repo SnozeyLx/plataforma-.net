@@ -30,6 +30,10 @@ public sealed class PokerClientCommand
     [JsonPropertyName("reveal")]
     public bool Reveal { get; set; }
 
+    /// <summary>Buraco: indices of the hand cards a meld command uses.</summary>
+    [JsonPropertyName("cards")]
+    public int[]? Cards { get; set; }
+
     [JsonPropertyName("displayName")]
     public string? DisplayName { get; set; }
 
@@ -184,6 +188,22 @@ public sealed class PokerRoomSnapshot
 
     /// <summary>ÚLTIMA!: unanimous vote to change the per-round stake.</summary>
     public PokerStakeVoteSnapshot StakeVote { get; init; } = new();
+    /// <summary>Buraco: the melds on the table (each team's piles), in the order they were laid down.</summary>
+    public PokerMeldSnapshot[] Melds { get; init; } = [];
+    /// <summary>Buraco: whether each team (A, B) already took its morto, and how many mortos are still untouched.</summary>
+    public bool[] TeamTookMorto { get; init; } = [];
+    public int MortosRemaining { get; init; }
+}
+
+/// <summary>Buraco: one meld (sequence of a suit) owned by a team; cards in sequence order.</summary>
+public sealed class PokerMeldSnapshot
+{
+    public int Team { get; init; }
+    public PokerCard[] Cards { get; init; } = [];
+    /// <summary>7 or more cards.</summary>
+    public bool IsCanastra { get; init; }
+    /// <summary>No wild card (a canastra limpa when it is a canastra).</summary>
+    public bool IsClean { get; init; }
 }
 
 public sealed class PokerStakeVoteSnapshot

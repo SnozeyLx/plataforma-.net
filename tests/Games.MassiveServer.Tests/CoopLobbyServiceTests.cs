@@ -95,7 +95,7 @@ public sealed class CoopLobbyServiceTests
             Guid.NewGuid(),
             "Host",
             "Other Game",
-            gameMode: "buraco");
+            gameMode: "canastra");
 
         Assert.AreEqual(CoopLobbyOperationStatus.InvalidPassword, missingPassword.Status);
         Assert.AreEqual(CoopLobbyOperationStatus.UnsupportedGameMode, unsupportedMode.Status);

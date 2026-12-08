@@ -50,7 +50,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
     private readonly List<PokerCard> _discard = new(DeckSize);
     private readonly List<PokerRoundPlayerStat> _lastRoundStats = [];
     private readonly Dictionary<Guid, long> _pendingWalletDeltas = [];
-    private readonly HashSet<Guid> _stakeVoters = [];
+    private readonly RoundStakeVote _stakeVote;
     private readonly Random _random = new();
 
     private int _handCounter;
@@ -60,8 +60,6 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
     private int _direction = 1;
     private int _activeColor = -1;
     private int _drawnCardIndex = -1;
-    private long _stake = DefaultStake;
-    private long _proposedStake;
     private long _potTotal;
     private float _phaseTimer;
     private float _turnSecondsRemaining;
@@ -78,7 +76,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
     {
         _matchId = matchId;
         _allowBots = allowBots;
-        _stake = NormalizeStake(roundStake);
+        _stakeVote = new RoundStakeVote(StakeOptions, DefaultStake, roundStake);
     }
 
     public bool IsPersistentWallet => !_allowBots;
@@ -95,7 +93,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
         _members.Values.Where(member => !member.IsSpectator).Select(member => member.UserId).ToArray();
 
     /// <summary>Coins every player puts in the pot each round.</summary>
-    public long RoundStake => _stake;
+    public long RoundStake => _stakeVote.Stake;
 
     public string Scenery { get; set; } = RoomSceneries.Default;
 
@@ -241,7 +239,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
         return true;
     }
 
-    private long DefaultBuyIn => _stake * BuyInRounds;
+    private long DefaultBuyIn => _stakeVote.Stake * BuyInRounds;
 
     // ------------------------------------------------------------------ members
 
@@ -463,13 +461,13 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
                 command.SeatIndex >= 0 && command.SeatIndex < MaxSeats ? "Este assento já está ocupado." : "Todos os assentos estão ocupados."));
         }
 
-        if (member.Wallet < _stake)
+        if (member.Wallet < _stakeVote.Stake)
         {
-            return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("Saldo insuficiente: a rodada vale " + _stake + " moedas."));
+            return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("Saldo insuficiente: a rodada vale " + _stakeVote.Stake + " moedas."));
         }
 
         var buyIn = command.BuyInAmount > 0 ? command.BuyInAmount : DefaultBuyIn;
-        buyIn = Math.Clamp(buyIn, _stake, Math.Min(Math.Max(DefaultBuyIn * 4, 10_000), member.Wallet));
+        buyIn = Math.Clamp(buyIn, _stakeVote.Stake, Math.Min(Math.Max(DefaultBuyIn * 4, 10_000), member.Wallet));
 
         member.Wallet -= buyIn;
         member.SeatIndex = seatIndex;
@@ -496,7 +494,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
         var seat = _seats[member.SeatIndex];
         member.Wallet = TableGameSupport.SafeAdd(member.Wallet, seat.Stack);
         member.SeatIndex = -1;
-        _stakeVoters.Remove(member.UserId);
+        _stakeVote.Withdraw(member.UserId);
         RemoveSeat(seat, "Saiu da mesa");
         RecordWalletSettlements();
         return new PokerCommandResult(true);
@@ -560,7 +558,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
         {
             owner.Wallet = TableGameSupport.SafeAdd(owner.Wallet, seat.Stack);
             owner.SeatIndex = -1;
-            _stakeVoters.Remove(owner.UserId);
+            _stakeVote.Withdraw(owner.UserId);
         }
 
         RemoveSeat(seat, "Desconexão na rodada");
@@ -617,70 +615,31 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
             return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("Sente-se para votar no valor da rodada."));
         }
 
-        if (proposed <= 0)
+        var error = _stakeVote.Vote(member.UserId, member.DisplayName, proposed, out var announcement);
+        if (error is not null)
         {
-            if (!_stakeVoters.Remove(member.UserId))
-            {
-                return new PokerCommandResult(false);
-            }
-
-            if (_stakeVoters.Count == 0)
-            {
-                _proposedStake = 0;
-            }
-
-            return new PokerCommandResult(true);
+            return new PokerCommandResult(false, error.Length == 0 ? null : TableGameSupport.CreateDirectStatus(error));
         }
 
-        if (!IsValidStake(proposed))
+        if (announcement is not null)
         {
-            return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("Valor de rodada inválido."));
+            _dealerMessage = announcement;
         }
 
-        if (proposed == _stake && _proposedStake == 0)
-        {
-            return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("A rodada já vale " + _stake + "."));
-        }
-
-        if (proposed != _proposedStake)
-        {
-            _proposedStake = proposed;
-            _stakeVoters.Clear();
-            _dealerMessage = member.DisplayName + " propôs a rodada valendo " + proposed + ". Todos precisam concordar.";
-        }
-
-        _stakeVoters.Add(member.UserId);
         SyncStakeVote();
         return new PokerCommandResult(true);
     }
 
-    /// <summary>Drops votes of players who left; when every seated player agreed, the new stake takes effect between rounds.</summary>
+    /// <summary>Applies the voted stake between rounds once every seated player agreed.</summary>
     private bool SyncStakeVote()
     {
-        if (_proposedStake <= 0)
+        var changed = _stakeVote.Sync(SeatedHumanIds(), _phase is RoundPhase.WaitingForPlayers or RoundPhase.Showdown, out var announcement);
+        if (announcement is not null)
         {
-            return false;
+            _dealerMessage = announcement;
         }
 
-        var seated = SeatedHumanIds();
-        var removed = _stakeVoters.RemoveWhere(id => Array.IndexOf(seated, id) < 0) > 0;
-        if (_stakeVoters.Count == 0)
-        {
-            _proposedStake = 0;
-            return true;
-        }
-
-        if (seated.Length == 0 || seated.Any(id => !_stakeVoters.Contains(id))
-            || !(_phase is RoundPhase.WaitingForPlayers or RoundPhase.Showdown))
-        {
-            return removed;
-        }
-
-        _stake = _proposedStake;
-        _proposedStake = 0;
-        _stakeVoters.Clear();
-        _dealerMessage = "Todos concordaram: a rodada agora vale " + _stake + ".";
-        return true;
+        return changed;
     }
 
     // ------------------------------------------------------------------ round flow
@@ -693,12 +652,12 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
         }
 
         SyncStakeVote();
-        var ready = _seats.Count(seat => seat.Occupied && seat.Stack >= _stake);
+        var ready = _seats.Count(seat => seat.Occupied && seat.Stack >= _stakeVote.Stake);
         if (ready < 2)
         {
             _dealerMessage = CountOccupiedSeats() < 2
                 ? "Aguardando mais um jogador para começar o ÚLTIMA!..."
-                : "Falta saldo para a rodada de " + _stake + ".";
+                : "Falta saldo para a rodada de " + _stakeVote.Stake + ".";
             return;
         }
 
@@ -715,7 +674,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
 
         foreach (var seat in _seats.Where(seat => seat.Occupied))
         {
-            seat.PrepareHand(waiting: seat.Stack < _stake);
+            seat.PrepareHand(waiting: seat.Stack < _stakeVote.Stake);
         }
 
         _dealerSeat = NextOccupiedParticipant(_dealerSeat);
@@ -730,7 +689,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
     {
         foreach (var seat in Participants())
         {
-            var ante = Math.Min(seat.Stack, _stake);
+            var ante = Math.Min(seat.Stack, _stakeVote.Stake);
             seat.Stack -= ante;
             seat.TotalHandContribution = ante;
             seat.CurrentBet = ante;
@@ -1037,7 +996,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
 
     private void FinishShowdownAndPrepareNext()
     {
-        foreach (var seat in _seats.Where(seat => seat.Occupied && seat.Stack < _stake))
+        foreach (var seat in _seats.Where(seat => seat.Occupied && seat.Stack < _stakeVote.Stake))
         {
             if (seat.IsBot)
             {
@@ -1051,7 +1010,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
             {
                 owner.Wallet = TableGameSupport.SafeAdd(owner.Wallet, seat.Stack);
                 owner.SeatIndex = -1;
-                _stakeVoters.Remove(owner.UserId);
+                _stakeVote.Withdraw(owner.UserId);
             }
 
             seat.Clear();
@@ -1277,8 +1236,8 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
             AllowBots = _allowBots,
             IsPersistentWallet = !_allowBots,
             MaxSeats = MaxSeats,
-            SmallBlind = _stake,
-            BigBlind = _stake,
+            SmallBlind = _stakeVote.Stake,
+            BigBlind = _stakeVote.Stake,
             DefaultBuyIn = DefaultBuyIn,
             CenterBoardSlotCount = Math.Max(1, board.Length),
             PotTotal = _potTotal,
@@ -1326,22 +1285,14 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
             CommunityCards = board,
             CommunityCardSeats = Enumerable.Repeat(-1, board.Length).ToArray(),
             Scenery = Scenery,
-            RoundStake = _stake,
+            RoundStake = _stakeVote.Stake,
             ActiveColor = _activeColor,
             PlayDirection = _direction,
             DrawPileCount = _drawPile.Count,
             LocalHasDrawn = canAct && _drawnCardIndex >= 0,
             LocalPlayableCardIndices = localSeat is not null ? PlayableIndices(localSeat) : [],
             StakeOptions = StakeOptions,
-            StakeVote = new PokerStakeVoteSnapshot
-            {
-                Available = localSeat is not null,
-                ProposedStake = _proposedStake,
-                Votes = _stakeVoters.Count,
-                Needed = seatedHumans.Length,
-                LocalVoted = _stakeVoters.Contains(userId),
-                VoterPlayerIds = _stakeVoters.Select(id => id.ToString("D")).ToArray()
-            }
+            StakeVote = _stakeVote.CreateSnapshot(userId, localSeat is not null, seatedHumans.Length)
         };
 
         return new PokerServerMessage

@@ -1567,6 +1567,11 @@ public sealed class GameServerHostedService : BackgroundService
             return new UltimaTableEngine(matchId, allowBots, roundStake);
         }
 
+        if (spec.Code == CardGameModeCatalog.Buraco.Code)
+        {
+            return new BuracoTableEngine(matchId, allowBots, roundStake);
+        }
+
         return new PokerTableEngine(matchId, allowBots, spec.Code);
     }
 

@@ -89,6 +89,19 @@ public static class CardGameModeCatalog
         BigBlind: UltimaTableEngine.DefaultStake,
         AllowsSoloWithHouse: false);
 
+    /// <summary>Buraco (1x1 or 2x2): two decks, melds and canastras; the team with more points takes the pot.</summary>
+    public static CardGameModeSpec Buraco { get; } = new(
+        Code: "buraco",
+        DisplayName: "Buraco",
+        GameKind: 6,
+        MaxSeats: BuracoTableEngine.MaxSeats,
+        MinPlayersToStart: 2,
+        CenterBoardSlotCount: 1,
+        DefaultBuyIn: BuracoTableEngine.DefaultStake * 15,
+        SmallBlind: BuracoTableEngine.DefaultStake,
+        BigBlind: BuracoTableEngine.DefaultStake,
+        AllowsSoloWithHouse: false);
+
     public static IReadOnlyList<CardGameModeSpec> All { get; } =
     [
         Poker,
@@ -96,7 +109,8 @@ public static class CardGameModeCatalog
         ShortDeck,
         Blackjack,
         Truco,
-        Ultima
+        Ultima,
+        Buraco
     ];
 
     public static bool TryNormalize(string? gameMode, out CardGameModeSpec spec)

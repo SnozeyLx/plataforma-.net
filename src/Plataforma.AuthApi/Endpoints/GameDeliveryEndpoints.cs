@@ -36,6 +36,11 @@ public static class GameDeliveryEndpoints
             .WithSummary("Get temporary access to an owned game build")
             .WithDescription("Checks the player's entitlement and returns a short-lived Bunny CDN URL.");
 
+        group.MapGet("/games/{slug}/build-check", CheckBuildAsync)
+            .WithName("CheckGameBuild")
+            .WithSummary("Get temporary access to an owned game build for an update check")
+            .WithDescription("Same short-lived Bunny CDN URL as /access, without recording a launch: the launcher reads the build's size and date to tell whether the installed copy is outdated.");
+
         group.MapGet("/games/{slug}/entitlement", CheckEntitlementAsync)
             .WithName("CheckGameEntitlement")
             .WithSummary("Verify whether the player owns a published game");
@@ -113,6 +118,35 @@ public static class GameDeliveryEndpoints
         string? platform,
         ClaimsPrincipal principal,
         IGameDeliveryService gameDeliveryService,
+        CancellationToken cancellationToken) =>
+        await BuildAccessAsync(slug, platform, principal, gameDeliveryService, recordLaunch: true, cancellationToken);
+
+    private static async Task<Results<
+        Ok<GameBuildAccessResponse>,
+        UnauthorizedHttpResult,
+        ForbidHttpResult,
+        NotFound,
+        ProblemHttpResult,
+        ValidationProblem>> CheckBuildAsync(
+        string slug,
+        string? platform,
+        ClaimsPrincipal principal,
+        IGameDeliveryService gameDeliveryService,
+        CancellationToken cancellationToken) =>
+        await BuildAccessAsync(slug, platform, principal, gameDeliveryService, recordLaunch: false, cancellationToken);
+
+    private static async Task<Results<
+        Ok<GameBuildAccessResponse>,
+        UnauthorizedHttpResult,
+        ForbidHttpResult,
+        NotFound,
+        ProblemHttpResult,
+        ValidationProblem>> BuildAccessAsync(
+        string slug,
+        string? platform,
+        ClaimsPrincipal principal,
+        IGameDeliveryService gameDeliveryService,
+        bool recordLaunch,
         CancellationToken cancellationToken)
     {
         if (!TryGetUserId(principal, out var userId))
@@ -132,7 +166,8 @@ public static class GameDeliveryEndpoints
             userId,
             slug,
             platform,
-            cancellationToken);
+            cancellationToken,
+            recordLaunch);
 
         return result.Status switch
         {

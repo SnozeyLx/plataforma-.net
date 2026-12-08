@@ -118,7 +118,8 @@ public sealed class GameDeliveryService(
         Guid userId,
         string gameSlug,
         string platform,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool recordLaunch = true)
     {
         var game = await FindPublishedGameAsync(gameSlug, cancellationToken);
         if (game is null)
@@ -159,15 +160,18 @@ public sealed class GameDeliveryService(
         }
 
         var normalizedPlatform = isWebGl ? "webgl" : "windows";
-        await database.GameEntitlements
-            .Where(entry => entry.UserId == userId && entry.GameId == game.Value.Id)
-            .ExecuteUpdateAsync(
-                setters => setters
-                    .SetProperty(entry => entry.LastLaunchedPlatform, normalizedPlatform)
-                    .SetProperty(entry => entry.LastLaunchedAtUtc, timeProvider.GetUtcNow().UtcDateTime),
-                cancellationToken);
+        if (recordLaunch)
+        {
+            await database.GameEntitlements
+                .Where(entry => entry.UserId == userId && entry.GameId == game.Value.Id)
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(entry => entry.LastLaunchedPlatform, normalizedPlatform)
+                        .SetProperty(entry => entry.LastLaunchedAtUtc, timeProvider.GetUtcNow().UtcDateTime),
+                    cancellationToken);
+        }
 
-        if (isWebGl)
+        if (recordLaunch && isWebGl)
         {
             await PlatformAchievementTracker.TryIncrementAsync(
                 database,

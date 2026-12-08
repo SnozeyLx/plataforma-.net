@@ -15,13 +15,15 @@ public interface IGameDeliveryService
         CancellationToken cancellationToken);
 
     /// <summary>
-    /// Creates a short-lived build URL after verifying the player's entitlement.
+    /// Creates a short-lived build URL after verifying the player's entitlement. A launch records the platform
+    /// and time on the entitlement; an update check (<paramref name="recordLaunch"/> false) leaves them alone.
     /// </summary>
     Task<GameBuildAccessResult> GetBuildAccessAsync(
         Guid userId,
         string gameSlug,
         string platform,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        bool recordLaunch = true);
 
     /// <summary>
     /// Verifies whether the player owns a published game without generating a CDN URL.

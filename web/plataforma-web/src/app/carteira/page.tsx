@@ -33,6 +33,13 @@ const tabs: { id: WalletTab; label: string }[] = [
   { id: "withdrawals", label: "Saques" },
 ];
 
+const tabFromParam: Record<string, WalletTab> = {
+  mercado: "market",
+  inventario: "inventory",
+  extrato: "statement",
+  saques: "withdrawals",
+};
+
 function ChangeBadge({ percent }: { percent: number }) {
   if (Math.abs(percent) < 0.05) {
     return <span className="font-mono-num text-xs font-bold text-slate-500">0% (7d)</span>;
@@ -253,6 +260,29 @@ export default function WalletMarketPage() {
       window.removeEventListener(WALLET_CHANGED_EVENT, onChanged);
     };
   }, [reload]);
+
+  // Deep links from the launcher: ?aba=mercado|inventario|extrato|saques and ?acao=depositar (opens the Pix top-up).
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const linkedTab = tabFromParam[params.get("aba") ?? ""];
+    if (linkedTab) {
+      const timer = window.setTimeout(() => setTab(linkedTab), 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, []);
+
+  const [depositLinkHandled, setDepositLinkHandled] = useState(false);
+  const pixAvailable = summary?.limits.pixAvailable;
+  useEffect(() => {
+    if (depositLinkHandled || pixAvailable === undefined) return;
+    const timer = window.setTimeout(() => {
+      setDepositLinkHandled(true);
+      if (new URLSearchParams(window.location.search).get("acao") === "depositar" && pixAvailable) {
+        openModal({ kind: "wallet-deposit" });
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [depositLinkHandled, pixAvailable, openModal]);
 
   async function loadMoreTransactions() {
     const last = transactions[transactions.length - 1];

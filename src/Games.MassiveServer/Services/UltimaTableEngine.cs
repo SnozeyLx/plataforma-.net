@@ -423,7 +423,9 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
                 }
                 catch (Exception)
                 {
-                    AutoActOnTimeout(activeSeat, "Tempo esgotado");
+                    // The bot logic failed: just draw/pass so the table never stalls on it.
+                    DrawOrPass(activeSeat);
+                    if (_turnSeat == activeSeat.SeatIndex) DrawOrPass(activeSeat);
                 }
 
                 return true;
@@ -1087,7 +1089,10 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
 
     // ------------------------------------------------------------------ bots & timeouts
 
-    private void ExecuteBotTurn(Seat bot)
+    private void ExecuteBotTurn(Seat bot) => PlayBestOrDraw(bot, mayCallLastCard: true);
+
+    /// <summary>Plays the best card the seat holds (the drawn one only, after a draw) or draws/passes when none fits.</summary>
+    private void PlayBestOrDraw(Seat bot, bool mayCallLastCard)
     {
         var top = TopCard;
         var candidates = Enumerable.Range(0, bot.HoleCards.Count)
@@ -1107,23 +1112,21 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
             .ThenByDescending(index => threat && bot.HoleCards[index].Rank >= RankSkip ? 1 : 0)
             .ThenByDescending(index => bot.HoleCards[index].Rank)
             .First();
-        var callsLastCard = bot.HoleCards.Count == 2 && _random.NextDouble() < 0.85;
+        var callsLastCard = mayCallLastCard && bot.HoleCards.Count == 2 && _random.NextDouble() < 0.85;
         PlayCard(bot, chosen, FavouriteColor(bot, chosen), callsLastCard);
     }
 
+    /// <summary>
+    /// Acts for an absent player: plays a card that fits (never calling ÚLTIMA! for them), otherwise draws and
+    /// plays the drawn card when it fits, else passes. Only drawing would let an AFK seat hoard the deck until
+    /// nobody can play and the table stalls forever.
+    /// </summary>
     private void AutoActOnTimeout(Seat seat, string label)
     {
-        if (_drawnCardIndex >= 0)
+        PlayBestOrDraw(seat, mayCallLastCard: false);
+        if (_turnSeat == seat.SeatIndex && _phase == RoundPhase.Playing)
         {
-            DrawOrPass(seat);
-        }
-        else
-        {
-            DrawOrPass(seat);
-            if (_turnSeat == seat.SeatIndex && _phase == RoundPhase.Playing)
-            {
-                DrawOrPass(seat);
-            }
+            PlayBestOrDraw(seat, mayCallLastCard: false); // the drawn card fits: play it
         }
 
         seat.LastActionLabel = label;

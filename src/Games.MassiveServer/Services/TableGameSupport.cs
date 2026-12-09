@@ -1,4 +1,4 @@
-using System.IO.Compression;
+﻿using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -43,6 +43,9 @@ internal static class TableGameSupport
             ? "Player-" + userId.ToString("N")[..6]
             : normalized[..Math.Min(normalized.Length, 32)];
     }
+
+    /// <summary>Seat field "victory+emote+emote…" (victory animation plus the equipped table animations).</summary>
+    public const int SeatAnimsMaxLength = 128;
 
     public static string SanitizeToken(string? value, string fallback, int maxLength)
     {

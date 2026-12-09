@@ -1,4 +1,4 @@
-namespace Games.MassiveServer.Services;
+﻿namespace Games.MassiveServer.Services;
 
 /// <summary>Represents a pending persistent coin delta produced by a non-bot card table.</summary>
 /// <summary>A coin change to persist for a player. <see cref="SettlementId"/> makes retries safe (applied once).</summary>
@@ -12,6 +12,9 @@ public sealed record PokerWalletSettlement(Guid UserId, long Delta)
 public interface ITableGameEngine
 {
     bool IsPersistentWallet { get; }
+
+    /// <summary>Seat held by the member, or -1 (spectator / standing / unknown).</summary>
+    int SeatIndexOf(Guid userId);
 
     /// <summary>Set dressing of the room (sent to clients in every snapshot).</summary>
     string Scenery { get; set; }

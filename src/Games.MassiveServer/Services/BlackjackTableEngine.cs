@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 
 namespace Games.MassiveServer.Services;
 
@@ -32,6 +32,8 @@ public sealed class BlackjackTableEngine : ITableGameEngine
     public string Scenery { get; set; } = RoomSceneries.Default;
 
     public bool AllowBots => _allowBots;
+
+    public int SeatIndexOf(Guid userId) => _members.TryGetValue(userId, out var member) ? member.SeatIndex : -1;
 
     public int SeatedCount => _seats.Count(seat => seat.Occupied);
 
@@ -414,7 +416,7 @@ public sealed class BlackjackTableEngine : ITableGameEngine
             playerId: member.UserId.ToString("D"),
             displayName: member.DisplayName,
             avatarId: TableGameSupport.SanitizeToken(command.AvatarId, "avatar_default", 48),
-            victoryAnimId: TableGameSupport.SanitizeToken(command.VictoryAnimId, "victory_cheers", 48),
+            victoryAnimId: TableGameSupport.SanitizeToken(command.VictoryAnimId, "victory_cheers", TableGameSupport.SeatAnimsMaxLength),
             stack: buyIn,
             waitingForNextHand: _phase != RoundPhase.WaitingForPlayers);
 

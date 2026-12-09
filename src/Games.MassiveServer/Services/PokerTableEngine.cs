@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -29,6 +29,10 @@ public sealed class PokerClientCommand
 
     [JsonPropertyName("reveal")]
     public bool Reveal { get; set; }
+
+    /// <summary>"emote" command: the emote slot (e.g. "06_Taunt"); each client plays the seat's equipped clip.</summary>
+    [JsonPropertyName("emote")]
+    public string? Emote { get; set; }
 
     /// <summary>Buraco: indices of the hand cards a meld command uses.</summary>
     [JsonPropertyName("cards")]
@@ -93,7 +97,16 @@ public sealed class PokerServerMessage
     [JsonPropertyName("message")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Message { get; init; }
+
+    [JsonPropertyName("emote")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PokerEmoteEvent? Emote { get; init; }
 }
+
+/// <summary>Someone seated played an emote from the table's emote wheel.</summary>
+public sealed record PokerEmoteEvent(
+    [property: JsonPropertyName("seatIndex")] int SeatIndex,
+    [property: JsonPropertyName("slot")] string Slot);
 
 public sealed class PokerRoomSnapshot
 {
@@ -359,6 +372,8 @@ public sealed class PokerTableEngine : ITableGameEngine
     }
 
     public bool AllowBots => _allowBots;
+
+    public int SeatIndexOf(Guid userId) => _members.TryGetValue(userId, out var member) ? member.SeatIndex : -1;
 
     public int SeatedCount => _seats.Count(seat => seat.Occupied);
 
@@ -833,7 +848,7 @@ public sealed class PokerTableEngine : ITableGameEngine
         seat.UserId = member.UserId;
         seat.DisplayName = member.DisplayName;
         seat.AvatarId = SanitizeToken(avatarId, "avatar_default", 48);
-        seat.VictoryAnimId = SanitizeToken(victoryAnimId, "victory_cheers", 48);
+        seat.VictoryAnimId = SanitizeToken(victoryAnimId, "victory_cheers", TableGameSupport.SeatAnimsMaxLength);
         seat.Stack = stack;
         seat.ChipSessionId = chipSessionId;
         seat.WaitingForNextHand = _street != PokerStreet.WaitingForPlayers;

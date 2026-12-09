@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Security.Cryptography;
@@ -1127,6 +1127,12 @@ public sealed class GameServerHostedService : BackgroundService
                 return;
             }
 
+            if (command.Type.Equals("emote", StringComparison.OrdinalIgnoreCase))
+            {
+                RelayEmote(sender, room, command.Emote);
+                return;
+            }
+
             if (room.TableEngine is PokerTableEngine { IsChipTable: true } chipEngine
                 && command.Type.Equals("sit", StringComparison.OrdinalIgnoreCase))
             {
@@ -1153,6 +1159,41 @@ public sealed class GameServerHostedService : BackgroundService
             DisconnectMalformedSession(sender, "poker command JSON was invalid");
         }
     }
+
+    /// <summary>
+    /// Emote wheel: relays "seat N played slot X" to the room. Purely cosmetic, so it bypasses the game engine;
+    /// only a seated sender counts (the seat comes from the server) and each session gets one emote per window.
+    /// </summary>
+    private void RelayEmote(PlayerSession sender, MatchRoom room, string? slot)
+    {
+        var now = Environment.TickCount64;
+        if (room.TableEngine is null || now < sender.NextEmoteAllowedMs || !IsEmoteSlot(slot))
+        {
+            return;
+        }
+
+        var seatIndex = room.TableEngine.SeatIndexOf(sender.Connection.UserId);
+        if (seatIndex < 0)
+        {
+            return;
+        }
+
+        sender.NextEmoteAllowedMs = now + EmoteCooldownMs;
+        var payload = TableGameSupport.Serialize(new PokerServerMessage
+        {
+            Type = "emote",
+            Emote = new PokerEmoteEvent(seatIndex, slot!)
+        });
+        foreach (var target in room.JoinedSessions)
+        {
+            SendServerGameData(target, payload);
+        }
+    }
+
+    private const long EmoteCooldownMs = 2500;
+
+    private static bool IsEmoteSlot(string? slot) =>
+        slot is { Length: > 0 and <= 24 } && slot.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
 
     private void BroadcastPokerSnapshots(MatchRoom room)
     {
@@ -2042,6 +2083,8 @@ public sealed class GameServerHostedService : BackgroundService
         public string DisplayName { get; }
 
         public bool HasJoined { get; set; }
+
+        public long NextEmoteAllowedMs { get; set; }
 
         public bool HasReceivedState { get; set; }
 

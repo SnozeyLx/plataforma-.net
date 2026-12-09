@@ -1,4 +1,4 @@
-namespace Games.MassiveServer.Services;
+﻿namespace Games.MassiveServer.Services;
 
 /// <summary>Authoritative Truco Paulista (1v1 / 2v2, Vira + dynamic Manilhas, Truco 3/6/9/12) table engine.</summary>
 public sealed class TrucoTableEngine : ITableGameEngine
@@ -37,6 +37,8 @@ public sealed class TrucoTableEngine : ITableGameEngine
     public string Scenery { get; set; } = RoomSceneries.Default;
 
     public bool AllowBots => _allowBots;
+
+    public int SeatIndexOf(Guid userId) => _members.TryGetValue(userId, out var member) ? member.SeatIndex : -1;
 
     public int SeatedCount => _seats.Count(seat => seat.Occupied);
 
@@ -437,7 +439,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
             playerId: member.UserId.ToString("D"),
             displayName: member.DisplayName,
             avatarId: TableGameSupport.SanitizeToken(command.AvatarId, "avatar_default", 48),
-            victoryAnimId: TableGameSupport.SanitizeToken(command.VictoryAnimId, "victory_cheers", 48),
+            victoryAnimId: TableGameSupport.SanitizeToken(command.VictoryAnimId, "victory_cheers", TableGameSupport.SeatAnimsMaxLength),
             stack: buyIn,
             waitingForNextHand: _phase != RoundPhase.WaitingForPlayers);
 

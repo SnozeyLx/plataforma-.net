@@ -185,6 +185,7 @@ builder.Services.AddScoped<IPasswordResetEmailSender, SmtpPasswordResetEmailSend
 builder.Services.AddScoped<WalletLedger>();
 builder.Services.AddScoped<IWalletService, WalletService>();
 builder.Services.AddScoped<IItemMarketService, ItemMarketService>();
+builder.Services.AddScoped<ICommunityFeedService, CommunityFeedService>();
 builder.Services.AddScoped<IChipTableService, ChipTableService>();
 builder.Services.AddHostedService<ChipSessionSweeper>();
 builder.Services.AddHostedService<WithdrawalDispatchService>();
@@ -229,6 +230,7 @@ app.MapStoreAndSocialFeatureEndpoints();
 app.MapStudioDashboardEndpoints();
 app.MapWalletEndpoints();
 app.MapMarketEndpoints();
+app.MapCommunityEndpoints();
 app.MapChipTableEndpoints();
 app.MapHub<FriendChatHub>("/api/chat/hub").RequireAuthorization();
 

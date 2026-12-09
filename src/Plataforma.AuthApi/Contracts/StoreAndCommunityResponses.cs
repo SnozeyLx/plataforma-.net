@@ -188,3 +188,21 @@ public sealed record SetGameFeaturedRequest(bool IsFeatured);
 /// Response returned after updating a game's featured status.
 /// </summary>
 public sealed record SetGameFeaturedResponse(string Slug, bool IsFeatured);
+
+/// <summary>
+/// One community feed post. Kind is Update (patch notes), Launch, Upcoming, Sale or Items (new market items).
+/// </summary>
+public sealed record CommunityPostResponse(
+    string Id,
+    string Kind,
+    string Title,
+    string Body,
+    IReadOnlyList<string> Highlights,
+    string GameSlug,
+    string GameTitle,
+    string? GameIconUrl,
+    string? ImageUrl,
+    string? StudioName,
+    string? StudioSlug,
+    string? StudioLogoUrl,
+    DateTimeOffset PublishedAtUtc);

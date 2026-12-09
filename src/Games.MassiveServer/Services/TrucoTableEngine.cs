@@ -9,8 +9,6 @@ public sealed class TrucoTableEngine : ITableGameEngine
     private const float ShufflePhaseSeconds = 1.1f;
     private const float BotThinkSeconds = 0.75f;
     private const float ShowdownSeconds = 30f;
-    private const long BaseAntePerPoint = 20;
-    private const long DefaultBuyInAmount = 300;
     private const long StartingWallet = TableGameSupport.DefaultStarterCoins;
     private const int MatchTargetScore = 12;
     private const int TrickContinues = -2;
@@ -122,7 +120,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
             if (member.SeatIndex >= 0)
             {
                 var seat = _seats[member.SeatIndex];
-                var stack = Math.Min(DefaultBuyInAmount, persisted);
+                var stack = Math.Min(_defaultBuyIn, persisted);
                 seat.Stack = stack;
                 seat.HandStartStack = stack;
                 member.Wallet = persisted - stack;
@@ -175,10 +173,16 @@ public sealed class TrucoTableEngine : ITableGameEngine
     private string _winnerSummary = string.Empty;
     private RoundPhase _phase = RoundPhase.WaitingForPlayers;
 
-    public TrucoTableEngine(Guid matchId, bool allowBots)
+    private readonly long _antePerPoint;
+    private readonly long _defaultBuyIn;
+
+    /// <param name="roundStake">"Valor da rodada": the ante per point; the default buy-in scales with it.</param>
+    public TrucoTableEngine(Guid matchId, bool allowBots, long roundStake = TableStakes.Default)
     {
         _matchId = matchId;
         _allowBots = allowBots;
+        _antePerPoint = TableStakes.Normalize(roundStake);
+        _defaultBuyIn = TableStakes.BuyInFor(_antePerPoint);
     }
 
     public void AddMember(Guid userId, string displayName, bool isSpectator, long startingCoins = StartingWallet)
@@ -417,13 +421,13 @@ public sealed class TrucoTableEngine : ITableGameEngine
             return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("Este assento já está ocupado."));
         }
 
-        if (member.Wallet < BaseAntePerPoint)
+        if (member.Wallet < _antePerPoint)
         {
             return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("Saldo insuficiente para jogar Truco."));
         }
 
-        var buyIn = command.BuyInAmount > 0 ? command.BuyInAmount : DefaultBuyInAmount;
-        buyIn = Math.Clamp(buyIn, BaseAntePerPoint, Math.Min(10_000, member.Wallet));
+        var buyIn = command.BuyInAmount > 0 ? command.BuyInAmount : _defaultBuyIn;
+        buyIn = Math.Clamp(buyIn, _antePerPoint, Math.Min(10_000, member.Wallet));
 
         member.Wallet -= buyIn;
         member.SeatIndex = seatIndex;
@@ -479,7 +483,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
         }
 
         _botCounter++;
-        var stack = requestedBuyIn > 0 ? Math.Clamp(requestedBuyIn, BaseAntePerPoint, 5_000) : DefaultBuyInAmount;
+        var stack = requestedBuyIn > 0 ? Math.Clamp(requestedBuyIn, _antePerPoint, 5_000) : _defaultBuyIn;
         _seats[seatIndex].ResetForOccupant(
             isBot: true,
             playerId: "bot-" + _botCounter,
@@ -613,8 +617,8 @@ public sealed class TrucoTableEngine : ITableGameEngine
     /// <summary>Truco is 1x1 or 2x2 only; a 2x1 table waits for the missing partner (or a bot).</summary>
     private bool TeamsReady(out string waitingMessage)
     {
-        var teamACount = _seats.Count(seat => seat.TeamIndex == 0 && seat.Occupied && seat.Stack >= BaseAntePerPoint);
-        var teamBCount = _seats.Count(seat => seat.TeamIndex == 1 && seat.Occupied && seat.Stack >= BaseAntePerPoint);
+        var teamACount = _seats.Count(seat => seat.TeamIndex == 0 && seat.Occupied && seat.Stack >= _antePerPoint);
+        var teamBCount = _seats.Count(seat => seat.TeamIndex == 1 && seat.Occupied && seat.Stack >= _antePerPoint);
         waitingMessage = teamACount == 0 || teamBCount == 0
             ? string.Empty
             : teamACount != teamBCount
@@ -676,7 +680,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
                 continue;
             }
 
-            seat.PrepareHand(waiting: seat.Stack < BaseAntePerPoint);
+            seat.PrepareHand(waiting: seat.Stack < _antePerPoint);
         }
 
         _dealerSeat = FindNextParticipatingSeatAfter(_dealerSeat);
@@ -705,7 +709,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
         _nextDeckIndex = 0;
         foreach (var seat in _seats.Where(seat => seat.Occupied && seat.ParticipatedInCurrentHand))
         {
-            var ante = Math.Min(seat.Stack, BaseAntePerPoint);
+            var ante = Math.Min(seat.Stack, _antePerPoint);
             seat.Stack -= ante;
             seat.CurrentBet = ante;
             seat.TotalHandContribution = ante;
@@ -749,7 +753,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
             _ => 12
         };
 
-        var extraPerSeat = (nextMultiplier - _stakeMultiplier) * BaseAntePerPoint;
+        var extraPerSeat = (nextMultiplier - _stakeMultiplier) * _antePerPoint;
         var minRemainingStack = _seats
             .Where(candidate => candidate.Occupied && candidate.ParticipatedInCurrentHand)
             .Min(candidate => candidate.Stack);
@@ -795,7 +799,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
                 9 => 12,
                 _ => 12
             };
-            var totalExtraNeeded = (counterTarget - _stakeMultiplier) * BaseAntePerPoint;
+            var totalExtraNeeded = (counterTarget - _stakeMultiplier) * _antePerPoint;
             var minRemainingStack = _seats
                 .Where(candidate => candidate.Occupied && candidate.ParticipatedInCurrentHand)
                 .Min(candidate => candidate.Stack);
@@ -828,7 +832,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
 
     private void CommitTrucoMultiplier(int targetMultiplier)
     {
-        var extraPerSeat = Math.Max(0, targetMultiplier - _stakeMultiplier) * BaseAntePerPoint;
+        var extraPerSeat = Math.Max(0, targetMultiplier - _stakeMultiplier) * _antePerPoint;
         foreach (var candidate in _seats.Where(seat => seat.Occupied && seat.ParticipatedInCurrentHand))
         {
             var paid = Math.Min(candidate.Stack, extraPerSeat);
@@ -1074,11 +1078,11 @@ public sealed class TrucoTableEngine : ITableGameEngine
                 continue;
             }
 
-            if (seat.Stack < BaseAntePerPoint)
+            if (seat.Stack < _antePerPoint)
             {
                 if (seat.IsBot)
                 {
-                    seat.Stack = DefaultBuyInAmount;
+                    seat.Stack = _defaultBuyIn;
                     seat.LastActionLabel = "Bot recomprado";
                 }
                 else
@@ -1458,9 +1462,9 @@ public sealed class TrucoTableEngine : ITableGameEngine
             AllowBots = _allowBots,
             IsPersistentWallet = !_allowBots,
             MaxSeats = MaxSeats,
-            SmallBlind = BaseAntePerPoint,
-            BigBlind = BaseAntePerPoint * _stakeMultiplier,
-            DefaultBuyIn = DefaultBuyInAmount,
+            SmallBlind = _antePerPoint,
+            BigBlind = _antePerPoint * _stakeMultiplier,
+            DefaultBuyIn = _defaultBuyIn,
             CenterBoardSlotCount = Math.Max(1, _boardCards.Count),
             PotTotal = _potTotal,
             CurrentHighestBet = _stakeMultiplier,

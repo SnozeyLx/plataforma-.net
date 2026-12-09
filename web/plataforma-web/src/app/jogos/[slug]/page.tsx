@@ -35,6 +35,9 @@ type GalleryItem =
 
 type ViewMode = "normal" | "theater";
 
+/** Teatro: o canvas 16:9 usa a altura da janela menos header fixo (~80px), controles e dicas (~110px). */
+const THEATER_MAX_WIDTH = "calc((100dvh - 190px) * 16 / 9)";
+
 const SECTION_TABS = [
   ["sobre", "Sobre o jogo"],
   ["avaliacoes", "Avaliações"],
@@ -284,6 +287,15 @@ function GameDetailClient({ slug }: { slug: string }) {
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
+
+  // Teatro: rola a página até o player (logo abaixo do header fixo) para o jogo caber inteiro na tela.
+  useEffect(() => {
+    if (!isWebGlActive || viewMode !== "theater" || isFullscreen) return;
+    const frame = requestAnimationFrame(() =>
+      playerContainerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [isWebGlActive, viewMode, isFullscreen]);
 
   // Atalhos do player: T = teatro, F = tela cheia (fora de campos de texto).
   useEffect(() => {
@@ -1076,10 +1088,15 @@ function GameDetailClient({ slug }: { slug: string }) {
 
       {/* TOPO: GALERIA/PLAYER + COLUNA DO JOGO. No modo teatro o player ocupa a largura toda. */}
       <div className={isTheater ? "space-y-6" : "grid gap-6 lg:grid-cols-[minmax(0,1fr)_390px]"}>
-        <div className="min-w-0 space-y-2">
+        <div
+          className={`min-w-0 space-y-2 ${isTheater ? "mx-auto w-full" : ""}`}
+          style={isTheater ? { maxWidth: THEATER_MAX_WIDTH } : undefined}
+        >
           <div
             ref={playerContainerRef}
-            className={isFullscreen ? "flex h-screen w-screen flex-col overflow-hidden bg-black" : "space-y-2"}
+            className={
+              isFullscreen ? "flex h-screen w-screen flex-col overflow-hidden bg-black" : "scroll-mt-20 space-y-2"
+            }
           >
             {isWebGlActive ? (
               <>

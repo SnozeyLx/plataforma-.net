@@ -11,9 +11,6 @@ public sealed class BlackjackTableEngine : ITableGameEngine
     private const float ShufflePhaseSeconds = 1.0f;
     private const float BotThinkSeconds = 0.75f;
     private const float ShowdownSeconds = 30f;
-    private const long BaseBet = 20;
-    private const long MaxBet = 500;
-    private const long DefaultBuyInAmount = 300;
     private const long StartingWallet = TableGameSupport.DefaultStarterCoins;
 
     private readonly Guid _matchId;
@@ -118,7 +115,7 @@ public sealed class BlackjackTableEngine : ITableGameEngine
             if (member.SeatIndex >= 0)
             {
                 var seat = _seats[member.SeatIndex];
-                var stack = Math.Min(DefaultBuyInAmount, persisted);
+                var stack = Math.Min(_defaultBuyIn, persisted);
                 seat.Stack = stack;
                 seat.HandStartStack = stack;
                 member.Wallet = persisted - stack;
@@ -155,10 +152,18 @@ public sealed class BlackjackTableEngine : ITableGameEngine
     private string _winnerSummary = string.Empty;
     private RoundPhase _phase = RoundPhase.WaitingForPlayers;
 
-    public BlackjackTableEngine(Guid matchId, bool allowBots)
+    private readonly long _baseBet;
+    private readonly long _maxBet;
+    private readonly long _defaultBuyIn;
+
+    /// <param name="roundStake">"Valor da rodada": the minimum bet; max bet and default buy-in scale with it.</param>
+    public BlackjackTableEngine(Guid matchId, bool allowBots, long roundStake = TableStakes.Default)
     {
         _matchId = matchId;
         _allowBots = allowBots;
+        _baseBet = TableStakes.Normalize(roundStake);
+        _maxBet = _baseBet * 25;
+        _defaultBuyIn = TableStakes.BuyInFor(_baseBet);
     }
 
     public void AddMember(Guid userId, string displayName, bool isSpectator, long startingCoins = StartingWallet)
@@ -393,13 +398,13 @@ public sealed class BlackjackTableEngine : ITableGameEngine
             return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("Este assento já está ocupado."));
         }
 
-        if (member.Wallet < BaseBet)
+        if (member.Wallet < _baseBet)
         {
             return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("Saldo insuficiente para apostar no Blackjack."));
         }
 
-        var buyIn = command.BuyInAmount > 0 ? command.BuyInAmount : DefaultBuyInAmount;
-        buyIn = Math.Clamp(buyIn, BaseBet, Math.Min(10_000, member.Wallet));
+        var buyIn = command.BuyInAmount > 0 ? command.BuyInAmount : _defaultBuyIn;
+        buyIn = Math.Clamp(buyIn, _baseBet, Math.Min(10_000, member.Wallet));
 
         member.Wallet -= buyIn;
         member.SeatIndex = seatIndex;
@@ -462,7 +467,7 @@ public sealed class BlackjackTableEngine : ITableGameEngine
         }
 
         _botCounter++;
-        var botStack = requestedBuyIn > 0 ? Math.Clamp(requestedBuyIn, BaseBet, 5_000) : DefaultBuyInAmount;
+        var botStack = requestedBuyIn > 0 ? Math.Clamp(requestedBuyIn, _baseBet, 5_000) : _defaultBuyIn;
         _seats[seatIndex].ResetForOccupant(
             isBot: true,
             playerId: "bot-" + _botCounter,
@@ -563,8 +568,8 @@ public sealed class BlackjackTableEngine : ITableGameEngine
             return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("A aposta só pode ser alterada entre as rodadas."));
         }
 
-        var upperLimit = Math.Max(BaseBet, Math.Min(MaxBet, seat.Stack));
-        seat.ChosenBet = Math.Clamp(requestedAmount > 0 ? requestedAmount : BaseBet, BaseBet, upperLimit);
+        var upperLimit = Math.Max(_baseBet, Math.Min(_maxBet, seat.Stack));
+        seat.ChosenBet = Math.Clamp(requestedAmount > 0 ? requestedAmount : _baseBet, _baseBet, upperLimit);
         seat.LastActionLabel = "Aposta: " + seat.ChosenBet;
         if (_phase == RoundPhase.Showdown)
         {
@@ -634,7 +639,7 @@ public sealed class BlackjackTableEngine : ITableGameEngine
     {
         if (_phase != RoundPhase.WaitingForPlayers
             || CountEligibleSeats() < CardGameModeCatalog.Blackjack.MinPlayersToStart
-            || !_seats.Any(seat => seat.Occupied && !seat.IsBot && seat.Stack >= BaseBet))
+            || !_seats.Any(seat => seat.Occupied && !seat.IsBot && seat.Stack >= _baseBet))
         {
             // Bots never play against the house on their own.
             return;
@@ -664,7 +669,7 @@ public sealed class BlackjackTableEngine : ITableGameEngine
                 continue;
             }
 
-            var noFunds = seat.Stack < BaseBet;
+            var noFunds = seat.Stack < _baseBet;
             seat.PrepareHand(noFunds);
         }
 
@@ -708,7 +713,7 @@ public sealed class BlackjackTableEngine : ITableGameEngine
 
         foreach (var seat in _seats.Where(seat => seat.Occupied && seat.ParticipatedInCurrentHand))
         {
-            var ante = Math.Min(seat.Stack, Math.Max(BaseBet, seat.ChosenBet));
+            var ante = Math.Min(seat.Stack, Math.Max(_baseBet, seat.ChosenBet));
             seat.Stack -= ante;
             seat.CurrentBet = ante;
             seat.TotalHandContribution = ante;
@@ -989,11 +994,11 @@ public sealed class BlackjackTableEngine : ITableGameEngine
                 continue;
             }
 
-            if (seat.Stack < BaseBet)
+            if (seat.Stack < _baseBet)
             {
                 if (seat.IsBot)
                 {
-                    seat.Stack = DefaultBuyInAmount;
+                    seat.Stack = _defaultBuyIn;
                     seat.LastActionLabel = "Bot recomprado";
                 }
                 else
@@ -1098,7 +1103,7 @@ public sealed class BlackjackTableEngine : ITableGameEngine
     private static bool RequiresReadyConfirmation(Seat seat) =>
         seat.Occupied && !seat.IsBot && !seat.IsDisconnected;
 
-    private int CountEligibleSeats() => _seats.Count(seat => seat.Occupied && seat.Stack >= BaseBet && !seat.WaitingForNextHand);
+    private int CountEligibleSeats() => _seats.Count(seat => seat.Occupied && seat.Stack >= _baseBet && !seat.WaitingForNextHand);
 
     private int CountOccupiedSeats() => _seats.Count(seat => seat.Occupied);
 
@@ -1163,18 +1168,18 @@ public sealed class BlackjackTableEngine : ITableGameEngine
             IsPersistentWallet = !_allowBots,
             MaxSeats = MaxSeats,
             SmallBlind = CardGameModeCatalog.Blackjack.SmallBlind,
-            BigBlind = BaseBet,
-            DefaultBuyIn = DefaultBuyInAmount,
+            BigBlind = _baseBet,
+            DefaultBuyIn = _defaultBuyIn,
             // Dealer row: visible cards plus the face-down hole card while players are acting.
             CenterBoardSlotCount = Math.Max(2, _visibleDealerCards.Count + (_phase == RoundPhase.PlayerTurns ? 1 : 0)),
             PotTotal = _potTotal,
             CurrentHighestBet = localSeat?.CurrentBet ?? 0,
             CallAmountNeeded = isBettingWindow && localSeat is not null ? localSeat.ChosenBet : 0,
-            MinRaiseToAmount = BaseBet,
+            MinRaiseToAmount = _baseBet,
             MaxBetToAmount = localSeat is null
                 ? 0
                 : isBettingWindow
-                    ? Math.Max(BaseBet, Math.Min(MaxBet, localSeat.Stack))
+                    ? Math.Max(_baseBet, Math.Min(_maxBet, localSeat.Stack))
                     : localSeat.CurrentBet + localSeat.Stack,
             CanCheck = canAct,
             LocalCanRaise = canAct && localSeat!.HoleCards.Count == 2 && localSeat.Stack >= localSeat.CurrentBet,
@@ -1287,7 +1292,7 @@ public sealed class BlackjackTableEngine : ITableGameEngine
         public long HandStartStack { get; set; }
         public long CurrentBet { get; set; }
         public long TotalHandContribution { get; set; }
-        public long ChosenBet { get; set; } = BaseBet;
+        public long ChosenBet { get; set; } = TableStakes.Default;
         public bool ParticipatedInCurrentHand { get; set; }
         public bool WaitingForNextHand { get; set; }
         public bool HasStood { get; set; }
@@ -1319,7 +1324,7 @@ public sealed class BlackjackTableEngine : ITableGameEngine
             HandStartStack = stack;
             CurrentBet = 0;
             TotalHandContribution = 0;
-            ChosenBet = BaseBet;
+            ChosenBet = TableStakes.Default;
             ParticipatedInCurrentHand = false;
             WaitingForNextHand = waitingForNextHand;
             HasStood = false;
@@ -1361,7 +1366,7 @@ public sealed class BlackjackTableEngine : ITableGameEngine
             HandStartStack = 0;
             CurrentBet = 0;
             TotalHandContribution = 0;
-            ChosenBet = BaseBet;
+            ChosenBet = TableStakes.Default;
             ParticipatedInCurrentHand = false;
             WaitingForNextHand = false;
             HasStood = false;

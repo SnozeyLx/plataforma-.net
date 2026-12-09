@@ -174,7 +174,7 @@ public sealed class UltimaTableEngineTests
     }
 
     [TestMethod]
-    public void Lobby_KeepsStakeAndSceneryAndOnlyUltimaHasAStake()
+    public void Lobby_KeepsStakeAndSceneryForEveryMode()
     {
         var service = new CoopLobbyService(TimeProvider.System);
         var ultima = service.Create(Guid.NewGuid(), "Host", "Mesa colorida", gameMode: "ultima", roundStake: 50, scenery: "party-hall").Lobby!;
@@ -187,7 +187,10 @@ public sealed class UltimaTableEngineTests
         Assert.AreEqual(RoomSceneries.Default, odd.Scenery);
 
         var poker = service.Create(Guid.NewGuid(), "Host", "Poker de sexta", gameMode: "poker", roundStake: 50).Lobby!;
-        Assert.AreEqual(0, poker.RoundStake);
+        Assert.AreEqual(50, poker.RoundStake);
+
+        var truco = service.Create(Guid.NewGuid(), "Host", "Truco sem valor", gameMode: "truco").Lobby!;
+        Assert.AreEqual(TableStakes.Default, truco.RoundStake);
 
         service.UpdateRoundStake(ultima.LobbyId, 200);
         Assert.AreEqual(200, service.List().Single(summary => summary.LobbyId == ultima.LobbyId).RoundStake);

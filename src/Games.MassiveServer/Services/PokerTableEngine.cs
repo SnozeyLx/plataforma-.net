@@ -497,11 +497,17 @@ public sealed class PokerTableEngine : ITableGameEngine
     private string _winnerSummary = string.Empty;
     private PokerStreet _street = PokerStreet.WaitingForPlayers;
 
-    public PokerTableEngine(Guid matchId, bool allowBots, string gameMode = "poker", bool chipTable = false)
+    /// <param name="roundStake">"Valor da rodada" = big blind (small blind is half; default buy-in scales with it).
+    /// Ignored on chip tables, which always play 1/2.</param>
+    public PokerTableEngine(Guid matchId, bool allowBots, string gameMode = "poker", bool chipTable = false, long roundStake = TableStakes.Default)
     {
         _matchId = matchId;
         _allowBots = allowBots && !chipTable;
         _chipTable = chipTable;
+        _bigBlind = TableStakes.Normalize(roundStake);
+        _smallBlind = Math.Max(1, _bigBlind / 2);
+        _minRaiseStep = _bigBlind;
+        _defaultBuyIn = TableStakes.BuyInFor(_bigBlind);
         if (chipTable)
         {
             // Chip tables: blinds 1/2 in chip units, buy-in between 10 and 100 big blinds.

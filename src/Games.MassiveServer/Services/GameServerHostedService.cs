@@ -1554,12 +1554,12 @@ public sealed class GameServerHostedService : BackgroundService
 
         if (spec.Code == CardGameModeCatalog.Blackjack.Code)
         {
-            return new BlackjackTableEngine(matchId, allowBots);
+            return new BlackjackTableEngine(matchId, allowBots, roundStake);
         }
 
         if (spec.Code == CardGameModeCatalog.Truco.Code)
         {
-            return new TrucoTableEngine(matchId, allowBots);
+            return new TrucoTableEngine(matchId, allowBots, roundStake);
         }
 
         if (spec.Code == CardGameModeCatalog.Ultima.Code)
@@ -1572,7 +1572,7 @@ public sealed class GameServerHostedService : BackgroundService
             return new BuracoTableEngine(matchId, allowBots, roundStake);
         }
 
-        return new PokerTableEngine(matchId, allowBots, spec.Code);
+        return new PokerTableEngine(matchId, allowBots, spec.Code, roundStake: roundStake);
     }
 
     private void BroadcastGameData(

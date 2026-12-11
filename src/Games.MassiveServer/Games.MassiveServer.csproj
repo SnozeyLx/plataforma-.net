@@ -4,8 +4,9 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="LiteNetLib" Version="2.1.5" />
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.12" />
-    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.12" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <ProjectReference Include="..\Plataforma.Core\Plataforma.Core.csproj" />
   </ItemGroup>
   <ItemGroup>

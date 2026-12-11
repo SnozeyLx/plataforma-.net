@@ -313,7 +313,8 @@ public sealed class PokerTableEngine : ITableGameEngine
     private const float BotThinkSeconds = 0.85f;
     private const float AllInStreetDelaySeconds = 0.95f;
     private const float ShowdownSeconds = 30f;
-    private const long StartingWallet = 1200;
+    private const long StartingWallet = TableGameSupport.PracticeCoins;
+    private const float BustedLeaveSeconds = TableGameSupport.BustedLeaveSeconds;
 
     private readonly Guid _matchId;
     private bool _allowBots;
@@ -462,10 +463,10 @@ public sealed class PokerTableEngine : ITableGameEngine
             if (member.SeatIndex >= 0)
             {
                 var seat = _seats[member.SeatIndex];
-                var stack = Math.Min(_defaultBuyIn, persisted);
-                seat.Stack = stack;
-                seat.HandStartStack = stack;
-                member.Wallet = persisted - stack;
+                // Mesa valendo: o jogador fica com todas as moedas que tem na mesa.
+                seat.Stack = persisted;
+                seat.HandStartStack = persisted;
+                member.Wallet = 0;
             }
             else
             {
@@ -509,6 +510,7 @@ public sealed class PokerTableEngine : ITableGameEngine
     private string _deckCommitmentHash = string.Empty;
     private string _dealerMessage = "Aguarde outro player entrar...";
     private readonly TableStartCountdown _startCountdown = new();
+    private readonly BotOnlyRounds _botRounds = new();
     private string _winnerSummary = string.Empty;
     private PokerStreet _street = PokerStreet.WaitingForPlayers;
 
@@ -726,6 +728,11 @@ public sealed class PokerTableEngine : ITableGameEngine
                 return true;
             }
 
+            if (ShowdownSeconds - _showdownSecondsRemaining >= BustedLeaveSeconds && RemoveBustedPracticeHumans())
+            {
+                return true;
+            }
+
             return changed || previousSeconds != (int)Math.Ceiling(_showdownSecondsRemaining);
         }
 
@@ -803,8 +810,8 @@ public sealed class PokerTableEngine : ITableGameEngine
         }
 
         var seat = _seats[seatIndex];
-        var requested = command.BuyInAmount > 0 ? command.BuyInAmount : _defaultBuyIn;
-        var buyIn = Math.Min(Math.Min(requested, _defaultBuyIn), member.Wallet);
+        // Sempre senta com tudo: moedas de treino (mesa com bots) ou o saldo real (mesa valendo).
+        var buyIn = member.Wallet;
         if (buyIn <= 0)
         {
             return DirectStatus("Saldo insuficiente para sentar à mesa.");
@@ -960,7 +967,7 @@ public sealed class PokerTableEngine : ITableGameEngine
             1 => "victory_fistpump",
             _ => "victory_dance"
         };
-        seat.Stack = Math.Clamp(requestedBuyIn > 0 ? requestedBuyIn : _defaultBuyIn, 1, _defaultBuyIn);
+        seat.Stack = StartingWallet;
         seat.WaitingForNextHand = _street != PokerStreet.WaitingForPlayers;
         seat.HasFolded = seat.WaitingForNextHand;
         seat.IsReadyForNextRound = true;
@@ -1125,6 +1132,17 @@ public sealed class PokerTableEngine : ITableGameEngine
     {
         if (_street != PokerStreet.WaitingForPlayers || CountEligiblePlayersForNewHand() < 2)
         {
+            return;
+        }
+
+        if (_botRounds.BotsMustLeave(_allowBots && SeatedHumanCount == 0))
+        {
+            foreach (var bot in _seats.Where(seat => seat.Occupied && seat.IsBot).ToArray())
+            {
+                RemoveSeat(bot);
+            }
+
+            _dealerMessage = "Os bots saíram: a mesa ficou sem jogadores.";
             return;
         }
 
@@ -1897,6 +1915,11 @@ public sealed class PokerTableEngine : ITableGameEngine
                 ? long.MaxValue
                 : member.Wallet + seat.Stack;
             member.SeatIndex = -1;
+            if (_allowBots && member.Wallet <= 0)
+            {
+                // Treino: quem zerou volta com as moedas de treino padrão.
+                member.Wallet = StartingWallet;
+            }
         }
 
         seat.Reset();
@@ -1906,6 +1929,23 @@ public sealed class PokerTableEngine : ITableGameEngine
         }
 
         RecordWalletSettlements();
+    }
+
+    /// <summary>Treino: humanos zerados que não saíram sozinhos são retirados da mesa.</summary>
+    private bool RemoveBustedPracticeHumans()
+    {
+        if (!_allowBots)
+        {
+            return false;
+        }
+
+        var busted = _seats.Where(seat => seat.Occupied && !seat.IsBot && seat.Stack <= 0).ToArray();
+        foreach (var seat in busted)
+        {
+            RemoveSeat(seat);
+        }
+
+        return busted.Length > 0;
     }
 
     public IReadOnlyList<PokerWalletSettlement> DrainPendingWalletSettlements()

@@ -356,7 +356,8 @@ public sealed class PokerTableEngineTests
         var snapshot = ReadMessage(engine.CreateSnapshotMessage(playerId)).Snapshot!;
         Assert.IsTrue(snapshot.AllowBots);
         Assert.IsFalse(snapshot.IsPersistentWallet);
-        Assert.AreEqual(4700L, snapshot.LocalWalletBalance);
+        Assert.AreEqual(0L, snapshot.LocalWalletBalance);
+        Assert.AreEqual(5000L, snapshot.Seats[0].Stack);
 
         // Player folds to bot: table chips change, but bot rooms never emit persistent wallet settlements.
         if (snapshot.TurnSeat == 0)

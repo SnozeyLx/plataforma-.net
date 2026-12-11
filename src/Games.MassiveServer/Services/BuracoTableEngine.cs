@@ -1,4 +1,4 @@
-﻿namespace Games.MassiveServer.Services;
+namespace Games.MassiveServer.Services;
 
 /// <summary>
 /// Buraco rules shared by the engine, its bots and the tests: two 52-card decks (no jokers, the 2s are wild),
@@ -174,6 +174,7 @@ public sealed class BuracoTableEngine : ITableGameEngine, IRoundStakeTable
     private readonly Random _random = new();
 
     private int _handCounter;
+    private readonly BotOnlyRounds _botRounds = new();
     private int _botCounter;
     private int _dealerSeat = -1;
     private int _turnSeat = -1;
@@ -294,10 +295,9 @@ public sealed class BuracoTableEngine : ITableGameEngine, IRoundStakeTable
             if (member.SeatIndex >= 0)
             {
                 var seat = _seats[member.SeatIndex];
-                var stack = Math.Min(DefaultBuyIn, persisted);
-                seat.Stack = stack;
-                seat.HandStartStack = stack;
-                member.Wallet = persisted - stack;
+                seat.Stack = persisted;
+                seat.HandStartStack = persisted;
+                member.Wallet = 0;
             }
             else
             {
@@ -438,13 +438,18 @@ public sealed class BuracoTableEngine : ITableGameEngine, IRoundStakeTable
 
             case RoundPhase.Showdown:
                 _showdownSecondsRemaining = Math.Max(0f, _showdownSecondsRemaining - deltaSeconds);
-                if (_showdownSecondsRemaining > 0f && !AreAllHumansReadyForNextRound())
+                if (_showdownSecondsRemaining <= 0f || AreAllHumansReadyForNextRound())
                 {
-                    return changed;
+                    FinishShowdownAndPrepareNext();
+                    return true;
                 }
 
-                FinishShowdownAndPrepareNext();
-                return true;
+                if (ShowdownSeconds - _showdownSecondsRemaining >= TableGameSupport.BustedLeaveSeconds && RemoveBustedPracticeHumans())
+                {
+                    return true;
+                }
+
+                return changed;
 
             case RoundPhase.Playing:
                 break;
@@ -521,10 +526,9 @@ public sealed class BuracoTableEngine : ITableGameEngine, IRoundStakeTable
             return Error("Saldo insuficiente: a rodada vale " + Stake + " moedas.");
         }
 
-        var buyIn = command.BuyInAmount > 0 ? command.BuyInAmount : DefaultBuyIn;
-        buyIn = Math.Clamp(buyIn, Stake, Math.Min(Math.Max(DefaultBuyIn * 4, 10_000), member.Wallet));
-
-        member.Wallet -= buyIn;
+        // Sempre senta com tudo: moedas de treino (mesa com bots) ou o saldo real (mesa valendo).
+        var buyIn = member.Wallet;
+        member.Wallet = 0;
         member.SeatIndex = seatIndex;
         _seats[seatIndex].ResetForOccupant(
             isBot: false,
@@ -558,6 +562,10 @@ public sealed class BuracoTableEngine : ITableGameEngine, IRoundStakeTable
         var seat = _seats[member.SeatIndex];
         member.Wallet = TableGameSupport.SafeAdd(member.Wallet, seat.Stack);
         member.SeatIndex = -1;
+        if (_allowBots && member.Wallet < Stake)
+        {
+            member.Wallet = TableGameSupport.PracticeCoins;
+        }
         _stakeVote.Withdraw(member.UserId);
         RemoveSeat(seat, "Saiu da mesa");
         RecordWalletSettlements();
@@ -589,7 +597,7 @@ public sealed class BuracoTableEngine : ITableGameEngine, IRoundStakeTable
             displayName: "Bot Buraco #" + _botCounter,
             avatarId: "bot_" + (_botCounter % 5),
             victoryAnimId: "victory_cheers",
-            stack: DefaultBuyIn,
+            stack: Math.Max(DefaultBuyIn, TableGameSupport.PracticeCoins),
             waitingForNextHand: _phase != RoundPhase.WaitingForPlayers);
 
         return new PokerCommandResult(true); // an idle table starts after the countdown (Tick)
@@ -732,6 +740,17 @@ public sealed class BuracoTableEngine : ITableGameEngine, IRoundStakeTable
         if (!TeamsReady(out var waiting))
         {
             _dealerMessage = waiting;
+            return;
+        }
+
+        if (_botRounds.BotsMustLeave(_allowBots && SeatedHumanCount == 0))
+        {
+            foreach (var bot in _seats.Where(seat => seat.Occupied && seat.IsBot))
+            {
+                bot.Clear();
+            }
+
+            _dealerMessage = "Os bots saíram: a mesa ficou sem jogadores.";
             return;
         }
 
@@ -1157,7 +1176,7 @@ public sealed class BuracoTableEngine : ITableGameEngine, IRoundStakeTable
         {
             if (seat.IsBot)
             {
-                seat.Stack = DefaultBuyIn;
+                seat.Stack = Math.Max(DefaultBuyIn, TableGameSupport.PracticeCoins);
                 seat.LastActionLabel = "Bot recomprado";
                 continue;
             }
@@ -1167,6 +1186,10 @@ public sealed class BuracoTableEngine : ITableGameEngine, IRoundStakeTable
             {
                 owner.Wallet = TableGameSupport.SafeAdd(owner.Wallet, seat.Stack);
                 owner.SeatIndex = -1;
+                if (_allowBots && owner.Wallet < Stake)
+                {
+                    owner.Wallet = TableGameSupport.PracticeCoins;
+                }
                 _stakeVote.Withdraw(owner.UserId);
             }
 
@@ -1176,6 +1199,35 @@ public sealed class BuracoTableEngine : ITableGameEngine, IRoundStakeTable
         RecordWalletSettlements();
         ResetToWaiting("Preparando a próxima rodada de Buraco...");
         BeginRoundIfReady();
+    }
+
+    private bool RemoveBustedPracticeHumans()
+    {
+        if (!_allowBots)
+        {
+            return false;
+        }
+
+        var removed = false;
+        foreach (var seat in _seats.Where(seat => seat.Occupied && !seat.IsBot && seat.Stack < Stake).ToArray())
+        {
+            var owner = _members.Values.FirstOrDefault(member => member.SeatIndex == seat.SeatIndex);
+            if (owner is not null)
+            {
+                owner.Wallet = TableGameSupport.SafeAdd(owner.Wallet, seat.Stack);
+                owner.SeatIndex = -1;
+                if (owner.Wallet < Stake)
+                {
+                    owner.Wallet = TableGameSupport.PracticeCoins;
+                }
+                _stakeVote.Withdraw(owner.UserId);
+            }
+
+            seat.Clear();
+            removed = true;
+        }
+
+        return removed;
     }
 
     private void ResetToWaiting(string message)

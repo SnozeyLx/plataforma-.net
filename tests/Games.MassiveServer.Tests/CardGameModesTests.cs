@@ -448,7 +448,7 @@ public sealed class CardGameModesTests
         var engine = new PokerTableEngine(Guid.NewGuid(), allowBots: false);
         var shorty = Guid.NewGuid();
         var deep = Guid.NewGuid();
-        engine.AddMember(shorty, "Short", isSpectator: false, startingCoins: 1200);
+        engine.AddMember(shorty, "Short", isSpectator: false, startingCoins: 30);
         engine.AddMember(deep, "Deep", isSpectator: false, startingCoins: 1200);
         engine.HandleCommand(shorty, new PokerClientCommand { Type = "sit", SeatIndex = 0, BuyInAmount = 30 });
         engine.HandleCommand(deep, new PokerClientCommand { Type = "sit", SeatIndex = 1, BuyInAmount = 300 });
@@ -501,7 +501,7 @@ public sealed class CardGameModesTests
 
         var showdown = ReadMessage(engine.CreateSnapshotMessage(p2)).Snapshot!;
         Assert.AreEqual(6, showdown.Street);
-        Assert.AreEqual(600L, showdown.Seats.Where(seat => seat.Occupied).Sum(seat => seat.Stack));
+        Assert.AreEqual(2400L, showdown.Seats.Where(seat => seat.Occupied).Sum(seat => seat.Stack));
 
         engine.Tick(31f); // finish showdown: the leaver is removed with whatever she won
         var aliceAfter = ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!;

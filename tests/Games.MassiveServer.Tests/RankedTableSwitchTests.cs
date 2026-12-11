@@ -73,8 +73,8 @@ public sealed class RankedTableSwitchTests
         Assert.IsTrue(engine.IsPersistentWallet);
         var after1 = ReadMessage(engine.CreateSnapshotMessage(p1)).Snapshot!;
         var after2 = ReadMessage(engine.CreateSnapshotMessage(p2)).Snapshot!;
-        Assert.AreEqual(300, after1.Seats[0].Stack);
-        Assert.AreEqual(4_700, after1.LocalWalletBalance);
+        Assert.AreEqual(5_000, after1.Seats[0].Stack);
+        Assert.AreEqual(0, after1.LocalWalletBalance);
         Assert.AreEqual(50, after2.Seats[1].Stack);
         Assert.AreEqual(0, after2.LocalWalletBalance);
         Assert.IsFalse(after1.RankedVote.Available);

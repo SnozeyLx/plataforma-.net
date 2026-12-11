@@ -131,7 +131,8 @@ public sealed class UltimaTableEngineTests
         var winner = snap.Seats.Single(seat => seat.IsWinner);
         var pot = snap.Seats.Where(seat => seat.Occupied).Sum(seat => seat.TotalHandContribution);
         Assert.AreEqual(20 * snap.Seats.Count(seat => seat.Occupied && !seat.WaitingForNextHand), pot);
-        Assert.AreEqual(300 - 20 + pot, winner.Stack, "the winner takes everyone's stake");
+        var startingStack = winner.SeatIndex == 0 ? 1200L : 900L;
+        Assert.AreEqual(startingStack - 20 + pot, winner.Stack, "the winner takes everyone's stake");
         Assert.IsEmpty(engine.DrainPendingWalletSettlements());
     }
 

@@ -9,7 +9,12 @@ namespace Games.MassiveServer.Services;
 internal static class TableGameSupport
 {
     public const byte CompressedMessageMarker = 1;
-    public const long DefaultStarterCoins = 1200;
+    /// <summary>Moedas de treino (mesas com bots): todo jogador entra com elas e volta a elas ao zerar.</summary>
+    public const long PracticeCoins = 900;
+    public const long DefaultStarterCoins = PracticeCoins;
+
+    /// <summary>Treino: depois de zerar, o jogador tem esse tempo para sair antes de o servidor retirá-lo.</summary>
+    public const float BustedLeaveSeconds = 5f;
 
     public static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -208,4 +213,31 @@ internal sealed class TableMemberState(
     public int LastActionSequence { get; set; }
     public long Wallet { get; set; } = startingCoins;
     public long PersistedTotalCoins { get; set; } = startingCoins;
+}
+
+/// <summary>
+/// Mesas de treino: os bots jogam uma rodada sozinhos; se a rodada seguinte também começaria sem humanos, eles saem.
+/// </summary>
+internal sealed class BotOnlyRounds
+{
+    private bool _playedAlone;
+
+    /// <summary>Chamado ao começar cada rodada; true = remover os bots em vez de começar.</summary>
+    public bool BotsMustLeave(bool noHumans)
+    {
+        if (!noHumans)
+        {
+            _playedAlone = false;
+            return false;
+        }
+
+        if (_playedAlone)
+        {
+            _playedAlone = false;
+            return true;
+        }
+
+        _playedAlone = true;
+        return false;
+    }
 }

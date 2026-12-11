@@ -1,4 +1,4 @@
-﻿namespace Games.MassiveServer.Services;
+namespace Games.MassiveServer.Services;
 
 /// <summary>
 /// Authoritative "ÚLTIMA!" table engine (Poker Party's colour-matching shedding game, 2–6 players).
@@ -54,6 +54,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
     private readonly Random _random = new();
 
     private int _handCounter;
+    private readonly BotOnlyRounds _botRounds = new();
     private int _botCounter;
     private int _dealerSeat = -1;
     private int _turnSeat = -1;
@@ -222,10 +223,9 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
             if (member.SeatIndex >= 0)
             {
                 var seat = _seats[member.SeatIndex];
-                var stack = Math.Min(DefaultBuyIn, persisted);
-                seat.Stack = stack;
-                seat.HandStartStack = stack;
-                member.Wallet = persisted - stack;
+                seat.Stack = persisted;
+                seat.HandStartStack = persisted;
+                member.Wallet = 0;
             }
             else
             {
@@ -391,6 +391,11 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
                     return true;
                 }
 
+                if (ShowdownSeconds - _showdownSecondsRemaining >= TableGameSupport.BustedLeaveSeconds && RemoveBustedPracticeHumans())
+                {
+                    return true;
+                }
+
                 return changed;
 
             case RoundPhase.Playing:
@@ -474,10 +479,9 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
             return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("Saldo insuficiente: a rodada vale " + _stakeVote.Stake + " moedas."));
         }
 
-        var buyIn = command.BuyInAmount > 0 ? command.BuyInAmount : DefaultBuyIn;
-        buyIn = Math.Clamp(buyIn, _stakeVote.Stake, Math.Min(Math.Max(DefaultBuyIn * 4, 10_000), member.Wallet));
-
-        member.Wallet -= buyIn;
+        // Sempre senta com tudo: moedas de treino (mesa com bots) ou o saldo real (mesa valendo).
+        var buyIn = member.Wallet;
+        member.Wallet = 0;
         member.SeatIndex = seatIndex;
         _seats[seatIndex].ResetForOccupant(
             isBot: false,
@@ -501,6 +505,10 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
         var seat = _seats[member.SeatIndex];
         member.Wallet = TableGameSupport.SafeAdd(member.Wallet, seat.Stack);
         member.SeatIndex = -1;
+        if (_allowBots && member.Wallet < _stakeVote.Stake)
+        {
+            member.Wallet = TableGameSupport.PracticeCoins;
+        }
         _stakeVote.Withdraw(member.UserId);
         RemoveSeat(seat, "Saiu da mesa");
         RecordWalletSettlements();
@@ -532,7 +540,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
             displayName: "Bot Última #" + _botCounter,
             avatarId: "bot_" + (_botCounter % 5),
             victoryAnimId: "victory_cheers",
-            stack: DefaultBuyIn,
+            stack: Math.Max(DefaultBuyIn, TableGameSupport.PracticeCoins),
             waitingForNextHand: _phase != RoundPhase.WaitingForPlayers);
 
         return new PokerCommandResult(true); // an idle table starts after the countdown (Tick)
@@ -673,6 +681,17 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
         if (!CanStart(out var waiting))
         {
             _dealerMessage = waiting;
+            return;
+        }
+
+        if (_botRounds.BotsMustLeave(_allowBots && SeatedHumanCount == 0))
+        {
+            foreach (var bot in _seats.Where(seat => seat.Occupied && seat.IsBot))
+            {
+                bot.Clear();
+            }
+
+            _dealerMessage = "Os bots saíram: a mesa ficou sem jogadores.";
             return;
         }
 
@@ -1015,7 +1034,7 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
         {
             if (seat.IsBot)
             {
-                seat.Stack = DefaultBuyIn;
+                seat.Stack = Math.Max(DefaultBuyIn, TableGameSupport.PracticeCoins);
                 seat.LastActionLabel = "Bot recomprado";
                 continue;
             }
@@ -1025,6 +1044,10 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
             {
                 owner.Wallet = TableGameSupport.SafeAdd(owner.Wallet, seat.Stack);
                 owner.SeatIndex = -1;
+                if (_allowBots && owner.Wallet < _stakeVote.Stake)
+                {
+                    owner.Wallet = TableGameSupport.PracticeCoins;
+                }
                 _stakeVote.Withdraw(owner.UserId);
             }
 
@@ -1034,6 +1057,35 @@ public sealed class UltimaTableEngine : ITableGameEngine, IRoundStakeTable
         RecordWalletSettlements();
         ResetToWaiting("Preparando a próxima rodada de ÚLTIMA!...");
         BeginRoundIfReady();
+    }
+
+    private bool RemoveBustedPracticeHumans()
+    {
+        if (!_allowBots)
+        {
+            return false;
+        }
+
+        var removed = false;
+        foreach (var seat in _seats.Where(seat => seat.Occupied && !seat.IsBot && seat.Stack < _stakeVote.Stake).ToArray())
+        {
+            var owner = _members.Values.FirstOrDefault(member => member.SeatIndex == seat.SeatIndex);
+            if (owner is not null)
+            {
+                owner.Wallet = TableGameSupport.SafeAdd(owner.Wallet, seat.Stack);
+                owner.SeatIndex = -1;
+                if (owner.Wallet < _stakeVote.Stake)
+                {
+                    owner.Wallet = TableGameSupport.PracticeCoins;
+                }
+                _stakeVote.Withdraw(owner.UserId);
+            }
+
+            seat.Clear();
+            removed = true;
+        }
+
+        return removed;
     }
 
     private void ResetToWaiting(string message)

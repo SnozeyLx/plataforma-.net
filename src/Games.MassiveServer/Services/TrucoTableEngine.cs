@@ -1,4 +1,4 @@
-﻿namespace Games.MassiveServer.Services;
+namespace Games.MassiveServer.Services;
 
 /// <summary>Authoritative Truco Paulista (1v1 / 2v2, Vira + dynamic Manilhas, Truco 3/6/9/12) table engine.</summary>
 public sealed class TrucoTableEngine : ITableGameEngine
@@ -122,10 +122,9 @@ public sealed class TrucoTableEngine : ITableGameEngine
             if (member.SeatIndex >= 0)
             {
                 var seat = _seats[member.SeatIndex];
-                var stack = Math.Min(_defaultBuyIn, persisted);
-                seat.Stack = stack;
-                seat.HandStartStack = stack;
-                member.Wallet = persisted - stack;
+                seat.Stack = persisted;
+                seat.HandStartStack = persisted;
+                member.Wallet = 0;
             }
             else
             {
@@ -143,6 +142,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
     }
 
     private int _handCounter;
+    private readonly BotOnlyRounds _botRounds = new();
     private int _botCounter;
     private int _actionSequence;
     private int _nextDeckIndex;
@@ -340,6 +340,11 @@ public sealed class TrucoTableEngine : ITableGameEngine
                 return true;
             }
 
+            if (ShowdownSeconds - _showdownSecondsRemaining >= TableGameSupport.BustedLeaveSeconds && RemoveBustedPracticeHumans())
+            {
+                return true;
+            }
+
             return changed;
         }
 
@@ -428,10 +433,9 @@ public sealed class TrucoTableEngine : ITableGameEngine
             return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("Saldo insuficiente para jogar Truco."));
         }
 
-        var buyIn = command.BuyInAmount > 0 ? command.BuyInAmount : _defaultBuyIn;
-        buyIn = Math.Clamp(buyIn, _antePerPoint, Math.Min(10_000, member.Wallet));
-
-        member.Wallet -= buyIn;
+        // Sempre senta com tudo: moedas de treino (mesa com bots) ou o saldo real (mesa valendo).
+        var buyIn = member.Wallet;
+        member.Wallet = 0;
         member.SeatIndex = seatIndex;
 
         _seats[seatIndex].ResetForOccupant(
@@ -459,6 +463,10 @@ public sealed class TrucoTableEngine : ITableGameEngine
         var seatIndex = seat.SeatIndex;
         member.Wallet = TableGameSupport.SafeAdd(member.Wallet, seat.Stack);
         member.SeatIndex = -1;
+        if (_allowBots && member.Wallet < _antePerPoint)
+        {
+            member.Wallet = StartingWallet;
+        }
         seat.Clear();
 
         RecordWalletSettlements();
@@ -485,14 +493,13 @@ public sealed class TrucoTableEngine : ITableGameEngine
         }
 
         _botCounter++;
-        var stack = requestedBuyIn > 0 ? Math.Clamp(requestedBuyIn, _antePerPoint, 5_000) : _defaultBuyIn;
         _seats[seatIndex].ResetForOccupant(
             isBot: true,
             playerId: "bot-" + _botCounter,
             displayName: "Bot Truco #" + _botCounter,
             avatarId: "bot_" + (_botCounter % 5),
             victoryAnimId: "victory_cheers",
-            stack: stack,
+            stack: StartingWallet,
             waitingForNextHand: _phase != RoundPhase.WaitingForPlayers);
 
         return new PokerCommandResult(true); // an idle table starts after the countdown (Tick)
@@ -639,6 +646,17 @@ public sealed class TrucoTableEngine : ITableGameEngine
         if (!TeamsReady(out var waiting))
         {
             if (waiting.Length > 0) _dealerMessage = waiting;
+            return;
+        }
+
+        if (_botRounds.BotsMustLeave(_allowBots && SeatedHumanCount == 0))
+        {
+            foreach (var bot in _seats.Where(seat => seat.Occupied && seat.IsBot))
+            {
+                bot.Clear();
+            }
+
+            _dealerMessage = "Os bots saíram: a mesa ficou sem jogadores.";
             return;
         }
 
@@ -1084,7 +1102,7 @@ public sealed class TrucoTableEngine : ITableGameEngine
             {
                 if (seat.IsBot)
                 {
-                    seat.Stack = _defaultBuyIn;
+                    seat.Stack = StartingWallet;
                     seat.LastActionLabel = "Bot recomprado";
                 }
                 else
@@ -1094,6 +1112,10 @@ public sealed class TrucoTableEngine : ITableGameEngine
                     {
                         owner.Wallet = TableGameSupport.SafeAdd(owner.Wallet, seat.Stack);
                         owner.SeatIndex = -1;
+                        if (_allowBots && owner.Wallet < _antePerPoint)
+                        {
+                            owner.Wallet = StartingWallet;
+                        }
                     }
 
                     seat.Clear();
@@ -1113,6 +1135,34 @@ public sealed class TrucoTableEngine : ITableGameEngine
         {
             ResetToWaiting(_dealerMessage);
         }
+    }
+
+    private bool RemoveBustedPracticeHumans()
+    {
+        if (!_allowBots)
+        {
+            return false;
+        }
+
+        var removed = false;
+        foreach (var seat in _seats.Where(seat => seat.Occupied && !seat.IsBot && seat.Stack < _antePerPoint).ToArray())
+        {
+            var owner = _members.Values.FirstOrDefault(member => member.SeatIndex == seat.SeatIndex);
+            if (owner is not null)
+            {
+                owner.Wallet = TableGameSupport.SafeAdd(owner.Wallet, seat.Stack);
+                owner.SeatIndex = -1;
+                if (owner.Wallet < _antePerPoint)
+                {
+                    owner.Wallet = StartingWallet;
+                }
+            }
+
+            seat.Clear();
+            removed = true;
+        }
+
+        return removed;
     }
 
     private void ExecuteBotTurn(Seat bot)

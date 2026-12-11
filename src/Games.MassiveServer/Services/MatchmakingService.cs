@@ -77,7 +77,7 @@ public sealed class MatchmakingService(
         string gameCode,
         bool isSpectator,
         bool allowBots = false,
-        long startingCoins = 1200)
+        long startingCoins = TableGameSupport.PracticeCoins)
     {
         lock (_sync)
         {
@@ -454,7 +454,7 @@ public sealed class MatchmakingService(
         Guid? lobbyId,
         bool isSpectator,
         bool allowBots,
-        long startingCoins = 1200)
+        long startingCoins = TableGameSupport.PracticeCoins)
     {
         public Guid UserId { get; } = userId;
 

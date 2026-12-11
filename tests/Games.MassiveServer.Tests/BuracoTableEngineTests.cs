@@ -121,7 +121,7 @@ public sealed class BuracoTableEngineTests
             var playing = seated.Count(seat => !seat.WaitingForNextHand);
             Assert.IsTrue(playing is 2 or 4, "1x1 or 2x2");
             Assert.AreEqual(20L * playing, seated.Sum(seat => seat.TotalHandContribution));
-            Assert.AreEqual(300L * players, seated.Sum(seat => seat.Stack), "the pot is only moved between players");
+            Assert.AreEqual(1200L + 900L * (players - 1), seated.Sum(seat => seat.Stack), "the pot is only moved between players");
             if (snap.TeamAScore != snap.TeamBScore)
             {
                 var winningTeam = snap.TeamAScore > snap.TeamBScore ? 0 : 1;

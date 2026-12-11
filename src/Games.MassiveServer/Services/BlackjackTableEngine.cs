@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 
 namespace Games.MassiveServer.Services;
 
@@ -117,10 +117,9 @@ public sealed class BlackjackTableEngine : ITableGameEngine
             if (member.SeatIndex >= 0)
             {
                 var seat = _seats[member.SeatIndex];
-                var stack = Math.Min(_defaultBuyIn, persisted);
-                seat.Stack = stack;
-                seat.HandStartStack = stack;
-                member.Wallet = persisted - stack;
+                seat.Stack = persisted;
+                seat.HandStartStack = persisted;
+                member.Wallet = 0;
             }
             else
             {
@@ -315,6 +314,11 @@ public sealed class BlackjackTableEngine : ITableGameEngine
                 return true;
             }
 
+            if (ShowdownSeconds - _showdownSecondsRemaining >= TableGameSupport.BustedLeaveSeconds && RemoveBustedPracticeHumans())
+            {
+                return true;
+            }
+
             return changed;
         }
 
@@ -405,10 +409,9 @@ public sealed class BlackjackTableEngine : ITableGameEngine
             return new PokerCommandResult(false, TableGameSupport.CreateDirectStatus("Saldo insuficiente para apostar no Blackjack."));
         }
 
-        var buyIn = command.BuyInAmount > 0 ? command.BuyInAmount : _defaultBuyIn;
-        buyIn = Math.Clamp(buyIn, _baseBet, Math.Min(10_000, member.Wallet));
-
-        member.Wallet -= buyIn;
+        // Sempre senta com tudo: moedas de treino (mesa com bots) ou o saldo real (mesa valendo).
+        var buyIn = member.Wallet;
+        member.Wallet = 0;
         member.SeatIndex = seatIndex;
 
         seat.ResetForOccupant(
@@ -435,6 +438,10 @@ public sealed class BlackjackTableEngine : ITableGameEngine
         var wasInTurn = _phase == RoundPhase.PlayerTurns && _turnSeat == seat.SeatIndex;
         member.Wallet = TableGameSupport.SafeAdd(member.Wallet, seat.Stack);
         member.SeatIndex = -1;
+        if (_allowBots && member.Wallet < _baseBet)
+        {
+            member.Wallet = StartingWallet;
+        }
         seat.Clear();
 
         RecordWalletSettlements();
@@ -469,14 +476,13 @@ public sealed class BlackjackTableEngine : ITableGameEngine
         }
 
         _botCounter++;
-        var botStack = requestedBuyIn > 0 ? Math.Clamp(requestedBuyIn, _baseBet, 5_000) : _defaultBuyIn;
         _seats[seatIndex].ResetForOccupant(
             isBot: true,
             playerId: "bot-" + _botCounter,
             displayName: "Bot 21 #" + _botCounter,
             avatarId: "bot_" + (_botCounter % 5),
             victoryAnimId: "victory_cheers",
-            stack: botStack,
+            stack: StartingWallet,
             waitingForNextHand: _phase != RoundPhase.WaitingForPlayers);
 
         BeginHandIfReady();
@@ -1000,7 +1006,7 @@ public sealed class BlackjackTableEngine : ITableGameEngine
             {
                 if (seat.IsBot)
                 {
-                    seat.Stack = _defaultBuyIn;
+                    seat.Stack = StartingWallet;
                     seat.LastActionLabel = "Bot recomprado";
                 }
                 else
@@ -1010,6 +1016,10 @@ public sealed class BlackjackTableEngine : ITableGameEngine
                     {
                         owner.Wallet = TableGameSupport.SafeAdd(owner.Wallet, seat.Stack);
                         owner.SeatIndex = -1;
+                        if (_allowBots && owner.Wallet < _baseBet)
+                        {
+                            owner.Wallet = StartingWallet;
+                        }
                     }
 
                     seat.Clear();
@@ -1028,6 +1038,34 @@ public sealed class BlackjackTableEngine : ITableGameEngine
         {
             ResetToWaiting("Sente-se com fichas para nova rodada de Blackjack.");
         }
+    }
+
+    private bool RemoveBustedPracticeHumans()
+    {
+        if (!_allowBots)
+        {
+            return false;
+        }
+
+        var removed = false;
+        foreach (var seat in _seats.Where(seat => seat.Occupied && !seat.IsBot && seat.Stack < _baseBet).ToArray())
+        {
+            var owner = _members.Values.FirstOrDefault(member => member.SeatIndex == seat.SeatIndex);
+            if (owner is not null)
+            {
+                owner.Wallet = TableGameSupport.SafeAdd(owner.Wallet, seat.Stack);
+                owner.SeatIndex = -1;
+                if (owner.Wallet < _baseBet)
+                {
+                    owner.Wallet = StartingWallet;
+                }
+            }
+
+            seat.Clear();
+            removed = true;
+        }
+
+        return removed;
     }
 
     private void EvictDisconnectedSeat(Seat seat)

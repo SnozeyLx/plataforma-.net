@@ -16,7 +16,7 @@ public interface IMatchmakingService
         string gameCode,
         bool isSpectator,
         bool allowBots = false,
-        long startingCoins = 1200);
+        long startingCoins = TableGameSupport.PracticeCoins);
 
     /// <summary>Returns a player's queue ticket when it belongs to that player.</summary>
     MatchmakingTicketResponse? GetTicket(Guid userId, Guid ticketId);
@@ -51,4 +51,4 @@ public sealed record PlayerConnection(
     string? GameCode = null,
     bool IsSpectator = false,
     bool AllowBots = false,
-    long StartingCoins = 1200);
+    long StartingCoins = TableGameSupport.PracticeCoins);

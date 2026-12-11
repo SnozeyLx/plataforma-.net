@@ -81,6 +81,8 @@ public sealed partial class StudioDashboardService
     internal static (StorePageContent? Page, string? Error) NormalizeStorePage(StorePageContent request)
     {
         string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        // Arte hospedada no próprio site (ex.: /store/poker-party-cover.jpg).
+        static bool IsSiteAsset(string url) => url.StartsWith("/store/", StringComparison.Ordinal) && !url.Contains("..");
 
         var shortFields = new (string Label, string? Value)[]
         {
@@ -104,8 +106,8 @@ public sealed partial class StudioDashboardService
         var mediaUrl = Clean(request.MediaUrl);
         if (mediaUrl is not null
             && (mediaUrl.Length > 500
-                || !Uri.TryCreate(mediaUrl, UriKind.Absolute, out var uri)
-                || uri.Scheme != Uri.UriSchemeHttps))
+                || (!IsSiteAsset(mediaUrl)
+                    && (!Uri.TryCreate(mediaUrl, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps))))
         {
             return (null, "A mídia precisa ser um link https válido.");
         }

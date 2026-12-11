@@ -26,6 +26,8 @@ export interface StoreGame extends StoreProduct {
   availablePlatforms: GamePlatform[];
   sandboxAccess?: boolean;
   discountPercent?: number;
+  /** Logo quadrada (ícone); sem ela usa a imagem do card. */
+  icon?: string;
 }
 
 export const games: StoreGame[] = [
@@ -37,7 +39,8 @@ export const games: StoreGame[] = [
     about:
       "Dash & Crash é gratuito (R$ 0,00) na ON FIRE. Clique em Adquirir Gratuitamente ou finalize pelo carrinho sem exigir saldo para liberar na sua Biblioteca e jogar via WebGL ou Desktop.",
     price: 0,
-    image: "/store/dash-and-crash.svg",
+    image: "/store/dash-and-crash-capsule.jpg",
+    icon: "/store/dash-and-crash-icon.jpg",
     category: "Corrida",
     badge: "GRATUITO",
     developer: "Vertex Lab Studio",
@@ -52,7 +55,8 @@ export const games: StoreGame[] = [
     about:
       "Reúna sua mesa, escolha seu lugar e dispute partidas de Texas Hold'em com amigos. Explore o bar do porão, entre em salas online ou pratique offline contra bots. Poker Party é desenvolvido pela mesma Vertex Lab Studio de Dash & Crash.",
     price: 0,
-    image: "/store/poker-party.svg",
+    image: "/store/poker-party-capsule.jpg",
+    icon: "/store/poker-party-logo.jpg",
     category: "Cartas",
     badge: "NOVO",
     developer: "Vertex Lab Studio",
@@ -190,7 +194,7 @@ export function toStoreGameCard(game: StoreGame): StoreGameCard {
     category: game.category,
     priceCents: Math.round(game.price * 100),
     discountPercent: game.discountPercent ?? 0,
-    iconUrl: game.image,
+    iconUrl: game.icon ?? game.image,
     bannerUrl: game.image,
     supportsWebGl: game.availablePlatforms.includes("webgl"),
     supportsWindows: game.availablePlatforms.includes("pc"),
@@ -225,7 +229,7 @@ export function toFallbackGameDetail(slug: string): StoreGameDetail | null {
     category: game.category,
     priceCents: card.priceCents,
     discountPercent: card.discountPercent,
-    iconUrl: game.image,
+    iconUrl: game.icon ?? game.image,
     bannerUrl: game.image,
     trailerUrl: null,
     screenshotsJson: JSON.stringify([game.image]),
